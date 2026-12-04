@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.crm.api.dto.CrmOverviewDtos.TeamMember;
 import com.crm.crm_backend.crm.domain.Activity;
 import com.crm.crm_backend.crm.domain.ActivityType;
@@ -26,6 +27,7 @@ import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.organization.domain.Membership;
 import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.security.PermissionCatalog;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.shared.tenant.TenantContext;
@@ -37,7 +39,7 @@ import com.crm.crm_backend.shared.tenant.TenantContext;
 @Component
 public class CrmSupport {
 
-	/** Permission key for day-to-day CRM work (front desk, clinical, providers, managers). */
+	/** Permission key of the Patients page (leads and patients are one record). */
 	public static final String PERM_CRM = "patients";
 	/** Permission key for CRM administration (targets, integrations, deletes). */
 	public static final String PERM_CRM_ADMIN = "crmadmin";
@@ -47,14 +49,17 @@ public class CrmSupport {
 	private final ActivityRepository activityRepository;
 	private final PatientRepository patientRepository;
 	private final ReferralPartnerRepository partnerRepository;
+	private final PracticeRoles practiceRoles;
 
 	public CrmSupport(
 			UserRepository userRepository,
 			MembershipRepository membershipRepository,
 			ActivityRepository activityRepository,
 			PatientRepository patientRepository,
-			ReferralPartnerRepository partnerRepository
+			ReferralPartnerRepository partnerRepository,
+			PracticeRoles practiceRoles
 	) {
+		this.practiceRoles = practiceRoles;
 		this.userRepository = userRepository;
 		this.membershipRepository = membershipRepository;
 		this.activityRepository = activityRepository;
@@ -62,8 +67,14 @@ public class CrmSupport {
 		this.partnerRepository = partnerRepository;
 	}
 
+	/** Shared CRM lookups (search, team list, partners for pickers): any CRM page is enough. */
 	public void requireAccess(UserPrincipal principal) {
-		RoleGuard.requireOrgAccess(principal, PERM_CRM);
+		RoleGuard.requireAny(principal, PermissionCatalog.CRM_PAGES.toArray(String[]::new));
+	}
+
+	/** One CRM page, e.g. "appointments" or "calls". */
+	public void require(UserPrincipal principal, String page) {
+		RoleGuard.requireOrgAccess(principal, page);
 	}
 
 	public void requireAdmin(UserPrincipal principal) {
@@ -103,6 +114,7 @@ public class CrmSupport {
 
 	public List<TeamMember> team() {
 		List<Membership> members = membershipRepository.findByOrganizationId(orgId());
+		Map<String, String> names = practiceRoles.labels(orgId());
 		Map<UUID, User> users = userRepository.findAllById(members.stream().map(Membership::getUserId).toList())
 				.stream()
 				.collect(Collectors.toMap(User::getId, Function.identity()));
@@ -110,7 +122,9 @@ public class CrmSupport {
 				.filter(m -> users.containsKey(m.getUserId()))
 				.map(m -> {
 					User u = users.get(m.getUserId());
-					return new TeamMember(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name());
+					String key = PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId());
+					return new TeamMember(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name(),
+							names.getOrDefault(key, PracticeRoles.defaultName(m.getRole().name())));
 				})
 				.sorted(Comparator.comparing(TeamMember::fullName, String.CASE_INSENSITIVE_ORDER))
 				.toList();

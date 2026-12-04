@@ -37,6 +37,7 @@ import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.crm.domain.ReferralPartner;
 import com.crm.crm_backend.crm.infrastructure.ActivityRepository;
+import com.crm.crm_backend.crm.infrastructure.OpportunityRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
@@ -51,6 +52,7 @@ public class PatientService {
 
 	private final PatientRepository repository;
 	private final ActivityRepository activityRepository;
+	private final OpportunityRepository opportunityRepository;
 	private final TaskService taskService;
 	private final IntegrationService integrationService;
 	private final CrmSupport support;
@@ -58,12 +60,14 @@ public class PatientService {
 	public PatientService(
 			PatientRepository repository,
 			ActivityRepository activityRepository,
+			OpportunityRepository opportunityRepository,
 			TaskService taskService,
 			IntegrationService integrationService,
 			CrmSupport support
 	) {
 		this.repository = repository;
 		this.activityRepository = activityRepository;
+		this.opportunityRepository = opportunityRepository;
 		this.taskService = taskService;
 		this.integrationService = integrationService;
 		this.support = support;
@@ -73,7 +77,7 @@ public class PatientService {
 
 	@Transactional(readOnly = true)
 	public List<PatientResponse> list(UserPrincipal principal, PatientFilter filter) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		UUID orgId = support.orgId();
 		Specification<Patient> spec = (root, query, cb) -> {
 			List<Predicate> predicates = new ArrayList<>();
@@ -130,19 +134,19 @@ public class PatientService {
 
 	@Transactional(readOnly = true)
 	public PatientResponse get(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		return toResponse(support.requirePatient(id));
 	}
 
 	@Transactional(readOnly = true)
 	public List<DuplicateMatch> duplicates(UserPrincipal principal, String phone, String email, UUID excludeId) {
-		support.requireAccess(principal);
+		support.requireAccess(principal); // also used when a call creates a lead
 		return findDuplicates(phone, email, excludeId);
 	}
 
 	@Transactional(readOnly = true)
 	public List<ActivityResponse> timeline(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		return activityRepository.findByOrganizationIdAndPatientIdOrderByOccurredAtDesc(support.orgId(), id)
 				.stream()
@@ -154,7 +158,7 @@ public class PatientService {
 
 	@Transactional
 	public PatientResponse create(UserPrincipal principal, PatientRequest request, boolean allowDuplicate) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		return toResponse(createRecord(principal, request, allowDuplicate, true));
 	}
 
@@ -165,7 +169,7 @@ public class PatientService {
 	 */
 	@Transactional
 	public ImportResponse importLeads(UserPrincipal principal, ImportRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		int created = 0;
 		int duplicates = 0;
 		List<String> skipped = new ArrayList<>();
@@ -254,7 +258,7 @@ public class PatientService {
 
 	@Transactional
 	public PatientResponse update(UserPrincipal principal, UUID id, PatientRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		LeadStatus previousStatus = patient.getLeadStatus();
 		Lifecycle previousLifecycle = patient.getLifecycleStage();
@@ -292,7 +296,7 @@ public class PatientService {
 
 	@Transactional
 	public PatientResponse changeStatus(UserPrincipal principal, UUID id, StatusChangeRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		LeadStatus previous = patient.getLeadStatus();
 		if (previous == request.leadStatus()) {
@@ -316,7 +320,7 @@ public class PatientService {
 
 	@Transactional
 	public PatientResponse convert(UserPrincipal principal, UUID id, ConvertRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		if (patient.getLifecycleStage() == Lifecycle.PATIENT) {
 			throw ApiException.badRequest("This record is already a patient.");
@@ -345,7 +349,7 @@ public class PatientService {
 
 	@Transactional
 	public PatientResponse requestEhrSync(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		if (patient.getEhrPatientId() != null) {
 			throw ApiException.badRequest("This record is already linked to the EHR.");
@@ -358,11 +362,20 @@ public class PatientService {
 
 	@Transactional
 	public ActivityResponse addActivity(UserPrincipal principal, UUID id, ActivityRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		Patient patient = support.requirePatient(id);
 		ActivityType type = request.type();
 		if (type == ActivityType.STATUS_CHANGE || type == ActivityType.SYSTEM) {
 			throw ApiException.badRequest("This activity type is recorded automatically.");
+		}
+		if (request.opportunityId() != null) {
+			// only link to an opportunity of this practice that belongs to this patient
+			boolean ok = opportunityRepository.findByIdAndOrganizationId(request.opportunityId(), support.orgId())
+					.filter(o -> id.equals(o.getPatientId()))
+					.isPresent();
+			if (!ok) {
+				throw ApiException.badRequest("That opportunity doesn't belong to this patient.");
+			}
 		}
 		Activity activity = new Activity();
 		activity.setPatientId(id);
@@ -387,7 +400,7 @@ public class PatientService {
 
 	@Transactional
 	public BulkResponse bulk(UserPrincipal principal, BulkRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "patients");
 		String action = request.action().toUpperCase();
 		if ("DELETE".equals(action)) {
 			support.requireAdmin(principal);

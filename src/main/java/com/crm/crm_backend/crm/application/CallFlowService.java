@@ -52,6 +52,7 @@ import com.crm.crm_backend.operations.domain.EmploymentStatus;
 import com.crm.crm_backend.operations.domain.StaffMember;
 import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 /**
@@ -108,7 +109,7 @@ public class CallFlowService {
 
 	@Transactional(readOnly = true)
 	public List<PatientResponse> matchByIdentity(UserPrincipal principal, String first, String last, LocalDate dob) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String f = lower(first);
 		String l = lower(last);
 		if (f == null || l == null || dob == null) {
@@ -127,7 +128,7 @@ public class CallFlowService {
 
 	@Transactional
 	public PatientResponse linkPhone(UserPrincipal principal, UUID patientId, String phone) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Patient p = support.requirePatient(patientId);
 		String normalized = CrmSupport.normalizePhone(phone);
 		if (normalized == null || normalized.length() < 7) {
@@ -151,7 +152,7 @@ public class CallFlowService {
 
 	@Transactional
 	public ActivityResponse documentCall(UserPrincipal principal, DocumentCallRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Patient patient = r.patientId() == null ? null : support.requirePatient(r.patientId());
 		if (patient == null && CrmSupport.clean(r.callerName()) == null) {
 			throw ApiException.badRequest("Choose the patient, or enter who called.");
@@ -210,7 +211,7 @@ public class CallFlowService {
 
 	@Transactional
 	public IntakeResponse intake(UserPrincipal principal, IntakeRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		boolean book = "BOOK".equalsIgnoreCase(r.mode());
 		if (book) {
 			if (r.dateOfBirth() == null) {
@@ -316,7 +317,8 @@ public class CallFlowService {
 
 	@Transactional(readOnly = true)
 	public List<ProviderOption> providers(UserPrincipal principal) {
-		support.requireAccess(principal);
+		// Scheduling helper shared by calls, appointments and recalls
+		RoleGuard.requireAny(principal, "calls", "appointments", "recalls");
 		Map<String, ProviderOption> out = new LinkedHashMap<>();
 		for (StaffMember s : staffRepository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(support.orgId(), true)) {
 			if (s.getStatus() == EmploymentStatus.INACTIVE || s.getStatus() == EmploymentStatus.SUSPENDED) {
@@ -334,7 +336,8 @@ public class CallFlowService {
 
 	@Transactional(readOnly = true)
 	public List<OpeningDay> openings(UserPrincipal principal, String provider, LocalDate from, int duration, int days) {
-		support.requireAccess(principal);
+		// Scheduling helper shared by calls, appointments and recalls
+		RoleGuard.requireAny(principal, "calls", "appointments", "recalls");
 		ZoneId zone = ZoneId.systemDefault();
 		LocalDate day = from == null || from.isBefore(LocalDate.now(zone)) ? LocalDate.now(zone) : from;
 		int minutes = Math.max(10, Math.min(duration, 180));
@@ -379,7 +382,7 @@ public class CallFlowService {
 
 	@Transactional(readOnly = true)
 	public CallAnalytics analytics(UserPrincipal principal, LocalDate from, LocalDate to, UUID userId, String line, String tz) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		ZoneId zone = TaskService.zone(tz);
 		LocalDate end = to == null ? LocalDate.now(zone) : to;
 		LocalDate start = from == null ? end.minusDays(13) : from;

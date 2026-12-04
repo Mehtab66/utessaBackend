@@ -22,4 +22,8 @@ public class Facility extends OpsEntity {
 
 	@Column(name = "cycle_months")
 	private Integer cycleMonths;
+
+	/** Whether the facility gets a column in the privileges matrix. */
+	@Column(name = "show_in_matrix", nullable = false)
+	private boolean showInMatrix = true;
 }

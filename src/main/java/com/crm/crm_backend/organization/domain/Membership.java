@@ -37,6 +37,10 @@ public class Membership {
 	@Column(nullable = false, columnDefinition = "org_role")
 	private OrgRole role;
 
+	/** Set when the person is on a role the practice added (their built-in role is then MEMBER). */
+	@Column(name = "custom_role_id")
+	private UUID customRoleId;
+
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
 

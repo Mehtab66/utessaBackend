@@ -14,7 +14,8 @@ public final class TcDtos {
 
 	/* ── People ─────────────────────────────────────────────────────── */
 
-	public record Member(UUID userId, String name, String email, String role) {
+	/** role is the built-in role (rules use it); roleName is the name the practice shows, added roles included. */
+	public record Member(UUID userId, String name, String email, String role, String roleName) {
 	}
 
 	/* ── Shifts ─────────────────────────────────────────────────────── */
@@ -136,6 +137,7 @@ public final class TcDtos {
 			UUID userId,
 			String name,
 			String role,
+			String roleName,
 			String status,
 			Totals totals,
 			boolean hasOpenEntry,
@@ -159,6 +161,7 @@ public final class TcDtos {
 			UUID userId,
 			String name,
 			String role,
+			String roleName,
 			String state,               // OUT | IN | BREAK
 			Instant since,
 			long todayMinutes,
@@ -202,6 +205,7 @@ public final class TcDtos {
 			String name,
 			String email,
 			String role,
+			String roleName,
 			long regularMinutes,
 			long overtimeMinutes,
 			long ptoMinutes,

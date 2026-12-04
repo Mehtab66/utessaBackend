@@ -131,8 +131,13 @@ public final class PhoneDtos {
 			String filedByName,
 			Instant filedAt,
 			String createdByName,
-			Instant createdAt
+			Instant createdAt,
+			/* Referrals created from this fax (usually one; a batch fax can hold several patients). */
+			java.util.List<FaxReferral> referrals
 	) {
+	}
+
+	public record FaxReferral(UUID id, String patientName) {
 	}
 
 	public record FileFaxRequest(

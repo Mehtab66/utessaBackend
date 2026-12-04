@@ -83,6 +83,7 @@ public class CredentialingService {
 		p.setTypicalDays(r.typicalDays());
 		p.setRecredMonths(r.recredMonths());
 		p.setActive(r.active() == null || r.active());
+		p.setShowInMatrix(r.showInMatrix() == null || r.showInMatrix());
 		if (r.sortOrder() != null) {
 			p.setSortOrder(r.sortOrder());
 		} else if (id == null) {
@@ -179,6 +180,7 @@ public class CredentialingService {
 		f.setFacilityType(OpsSupport.clean(r.facilityType()));
 		f.setContact(OpsSupport.clean(r.contact()));
 		f.setCycleMonths(r.cycleMonths());
+		f.setShowInMatrix(r.showInMatrix() == null || r.showInMatrix());
 		return toFacility(facilityRepository.save(f));
 	}
 
@@ -282,7 +284,7 @@ public class CredentialingService {
 	}
 
 	private PayerResponse toPayer(Payer p) {
-		return new PayerResponse(p.getId(), p.getName(), p.getShortName(), p.getPayerType(), p.getMethod(), p.getTypicalDays(), p.getRecredMonths(), p.isActive(), p.getSortOrder());
+		return new PayerResponse(p.getId(), p.getName(), p.getShortName(), p.getPayerType(), p.getMethod(), p.getTypicalDays(), p.getRecredMonths(), p.isActive(), p.getSortOrder(), p.isShowInMatrix());
 	}
 
 	private EnrollmentResponse toEnrollment(PayerEnrollment e) {
@@ -292,7 +294,7 @@ public class CredentialingService {
 	}
 
 	private FacilityResponse toFacility(Facility f) {
-		return new FacilityResponse(f.getId(), f.getName(), f.getFacilityType(), f.getContact(), f.getCycleMonths());
+		return new FacilityResponse(f.getId(), f.getName(), f.getFacilityType(), f.getContact(), f.getCycleMonths(), f.isShowInMatrix());
 	}
 
 	private PrivilegeResponse toPrivilege(Privilege p) {

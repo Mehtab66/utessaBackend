@@ -88,6 +88,10 @@ public class Referral extends CrmAuditedEntity {
 	@Column(columnDefinition = "TEXT")
 	private String notes;
 
+	/** The received fax this referral was created from (set once, on create). */
+	@Column(name = "source_fax_id")
+	private UUID sourceFaxId;
+
 	public boolean isOpen() {
 		return status != ReferralStatus.COMPLETED && status != ReferralStatus.DECLINED
 				&& status != ReferralStatus.CANCELLED;

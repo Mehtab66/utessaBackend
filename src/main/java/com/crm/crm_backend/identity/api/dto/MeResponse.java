@@ -16,6 +16,12 @@ public record MeResponse(
 		Instant trialStartsAt,
 		Instant trialEndsAt,
 		boolean onboardingDone,
-		Set<String> enabledServices
+		Set<String> enabledServices,
+		/** What this person's role may use in the practice (the practice's role settings). */
+		Set<String> permissions,
+		/** The person's role key: a built-in role name, or the id of a role the practice added. */
+		String roleKey,
+		/** The role's name as the practice shows it. */
+		String roleName
 ) {
 }

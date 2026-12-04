@@ -65,7 +65,7 @@ public class InventoryService {
 
 	@Transactional(readOnly = true)
 	public List<ItemResponse> items(UserPrincipal principal) {
-		ops.require(principal, OpsSupport.DASH);
+		ops.require(principal, "inventory");
 		return itemRepository.findByOrganizationIdOrderByNameAsc(ops.orgId()).stream().map(this::toItem).toList();
 	}
 
@@ -93,7 +93,7 @@ public class InventoryService {
 	/** Use or count stock. Anyone can record that they used supplies; only admins can add stock. */
 	@Transactional
 	public ItemResponse adjust(UserPrincipal principal, UUID id, AdjustRequest r) {
-		ops.require(principal, r.delta() > 0 ? OpsSupport.VENDORS : OpsSupport.DASH);
+		ops.require(principal, r.delta() > 0 ? OpsSupport.VENDORS : "inventory");
 		InventoryItem i = requireItem(id);
 		i.setQty(Math.max(0, i.getQty() + r.delta()));
 		return toItem(itemRepository.save(i));
@@ -109,7 +109,7 @@ public class InventoryService {
 
 	@Transactional(readOnly = true)
 	public List<AssetResponse> assets(UserPrincipal principal) {
-		ops.require(principal, OpsSupport.DASH);
+		ops.require(principal, "inventory");
 		boolean admin = isAdmin(principal);
 		return assetRepository.findByOrganizationIdOrderByAssetTypeAscNameAsc(ops.orgId()).stream().map(a -> toAsset(a, admin)).toList();
 	}
@@ -191,7 +191,7 @@ public class InventoryService {
 
 	@Transactional(readOnly = true)
 	public List<InventoryRequestResponse> requests(UserPrincipal principal) {
-		ops.require(principal, OpsSupport.DASH);
+		ops.require(principal, "inventory");
 		boolean admin = isAdmin(principal);
 		return requestRepository.findByOrganizationIdOrderByCreatedAtDesc(ops.orgId()).stream()
 				.filter(q -> admin || principal.userId().equals(q.getRequestedBy()))
@@ -200,7 +200,7 @@ public class InventoryService {
 
 	@Transactional
 	public InventoryRequestResponse createRequest(UserPrincipal principal, InventoryRequestCreate r) {
-		ops.require(principal, OpsSupport.DASH);
+		ops.require(principal, "inventory");
 		if (r.qty() == null || r.qty() < 1) {
 			throw ApiException.badRequest("Quantity must be at least 1.");
 		}
@@ -236,7 +236,7 @@ public class InventoryService {
 
 	@Transactional
 	public InventoryRequestResponse changeStatus(UserPrincipal principal, UUID id, InventoryStatusRequest r) {
-		ops.require(principal, OpsSupport.DASH);
+		ops.require(principal, "inventory");
 		InventoryRequest q = requestRepository.findByIdAndOrganizationId(id, ops.orgId())
 				.orElseThrow(() -> ApiException.notFound("Request not found."));
 		String status = r.status().trim();

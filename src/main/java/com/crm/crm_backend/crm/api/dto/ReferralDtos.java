@@ -88,7 +88,9 @@ public final class ReferralDtos {
 			LocalDate receivedOn,
 			LocalDate dueOn,
 			UUID assignedUserId,
-			String notes
+			String notes,
+			/* Received fax this referral comes from (create only). */
+			UUID sourceFaxId
 	) {
 	}
 
@@ -120,7 +122,8 @@ public final class ReferralDtos {
 			String notes,
 			boolean overdue,
 			Instant createdAt,
-			Instant updatedAt
+			Instant updatedAt,
+			UUID sourceFaxId
 	) {
 	}
 

@@ -85,7 +85,7 @@ public class CrmOverviewService {
 
 	@Transactional(readOnly = true)
 	public DashboardResponse dashboard(UserPrincipal principal, String tz) {
-		support.requireAccess(principal);
+		support.require(principal, "crmdash");
 		UUID orgId = support.orgId();
 		ZoneId zone = TaskService.zone(tz);
 		LocalDate today = LocalDate.now(zone);

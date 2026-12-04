@@ -15,4 +15,7 @@ public interface ReferralRepository extends JpaRepository<Referral, UUID> {
 	List<Referral> findByOrganizationIdAndPatientIdOrderByReceivedOnDesc(UUID organizationId, UUID patientId);
 
 	Optional<Referral> findByIdAndOrganizationId(UUID id, UUID organizationId);
+
+	/** Referrals created from any of these faxes (fax inbox shows what each fax became). */
+	List<Referral> findByOrganizationIdAndSourceFaxIdIn(UUID organizationId, java.util.Collection<UUID> faxIds);
 }

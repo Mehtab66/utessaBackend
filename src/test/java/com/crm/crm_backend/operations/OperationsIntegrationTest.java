@@ -3,6 +3,7 @@ package com.crm.crm_backend.operations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -53,8 +54,7 @@ class OperationsIntegrationTest extends BillingIntegrationTestBase {
 	SubscriptionItemRepository items;
 
 	private Cookie session(UUID orgId, String role) {
-		String token = jwt.generateToken(UUID.randomUUID(), orgId, role.toLowerCase() + "@example.test", role, true, false);
-		return new Cookie(SessionCookieService.COOKIE_NAME, token);
+		return memberSession(orgId, role);
 	}
 
 	private JsonNode body(MvcResult r) throws Exception {
@@ -72,12 +72,32 @@ class OperationsIntegrationTest extends BillingIntegrationTestBase {
 	}
 
 	@Test
+	void facilityCanLeaveThePrivilegesMatrix() throws Exception {
+		Cookie owner = session(practice(1).getId(), "OWNER");
+		MvcResult made = mvc.perform(post("/api/v1/operations/facilities").cookie(owner).contentType(MediaType.APPLICATION_JSON)
+						.content("{\"name\":\"Mercy Imaging\",\"cycleMonths\":24}"))
+				.andExpect(status().isCreated()).andExpect(jsonPath("$.showInMatrix").value(true)).andReturn();
+		mvc.perform(put("/api/v1/operations/facilities/" + body(made).get("id").asText()).cookie(owner).contentType(MediaType.APPLICATION_JSON)
+						.content("{\"name\":\"Mercy Imaging\",\"cycleMonths\":24,\"showInMatrix\":false}"))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.showInMatrix").value(false));
+	}
+
+	@Test
 	void credentialingFlowsIntoProviderCompliance() throws Exception {
 		UUID org = practice(1).getId();
 		Cookie owner = session(org, "OWNER");
 		String staffId = provider(org, owner);
 
-		mvc.perform(get("/api/v1/operations/payers").cookie(owner)).andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(12)));
+		MvcResult payerList = mvc.perform(get("/api/v1/operations/payers").cookie(owner)).andExpect(status().isOk())
+				.andExpect(jsonPath("$", hasSize(12))).andExpect(jsonPath("$[0].showInMatrix").value(true)).andReturn();
+
+		// A payer can leave the matrix and still be active for enrollments
+		JsonNode payer = body(payerList).get(0);
+		mvc.perform(put("/api/v1/operations/payers/" + payer.get("id").asText()).cookie(owner).contentType(MediaType.APPLICATION_JSON)
+						.content("{\"name\":\"" + payer.get("name").asText() + "\",\"shortName\":\"" + payer.get("shortName").asText() + "\",\"active\":true,\"showInMatrix\":false}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.active").value(true))
+				.andExpect(jsonPath("$.showInMatrix").value(false));
 
 		MvcResult created = mvc.perform(post("/api/v1/operations/enrollments").cookie(owner).contentType(MediaType.APPLICATION_JSON)
 						.content("{\"staffId\":\"" + staffId + "\",\"allPayers\":true,\"status\":\"Application submitted\"}"))
@@ -123,6 +143,52 @@ class OperationsIntegrationTest extends BillingIntegrationTestBase {
 
 		// Front desk has no credentialing access
 		mvc.perform(get("/api/v1/operations/enrollments").cookie(session(org, "FRONT"))).andExpect(status().isForbidden());
+	}
+
+	@Test
+	void practiceDesignsTheProfileFolderLayout() throws Exception {
+		UUID org = practice(1).getId();
+		Cookie owner = session(org, "OWNER");
+		String base = "/api/v1/operations/profile-layouts/PROVIDER";
+
+		// Default until the practice saves its own
+		mvc.perform(get(base).cookie(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.layout").doesNotExist());
+
+		String layout = """
+				{"layout":{"nodes":[
+				  {"id":"f-licenses","type":"folder","name":"Licenses","color":"#2563EB","icon":"shield","open":false,"extra":"dropped",
+				   "children":[
+				     {"id":"s-lic","type":"section","ref":"lic","label":"Nursing license","description":"Upload every renewal"},
+				     {"id":"f-sub","type":"folder","name":"Out of state","children":[
+				       {"id":"s-d-abc","type":"section","ref":"d:abc","label":"Compact license letters"}]}]},
+				  {"id":"s-notes","type":"section","ref":"notes","hidden":true}]}}
+				""";
+		mvc.perform(put(base).cookie(owner).contentType(MediaType.APPLICATION_JSON).content(layout))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.layout.nodes[0].name").value("Licenses"))
+				.andExpect(jsonPath("$.layout.nodes[0].color").value("#2563EB"))
+				.andExpect(jsonPath("$.layout.nodes[0].open").value(false))
+				.andExpect(jsonPath("$.layout.nodes[0].extra").doesNotExist())
+				.andExpect(jsonPath("$.layout.nodes[0].children[1].children[0].ref").value("d:abc"))
+				.andExpect(jsonPath("$.layout.nodes[1].hidden").value(true));
+		mvc.perform(get(base).cookie(owner)).andExpect(jsonPath("$.layout.nodes[0].children[0].label").value("Nursing license"));
+
+		// Folders stop at three levels
+		String tooDeep = """
+				{"layout":{"nodes":[{"id":"a","type":"folder","name":"A","children":[{"id":"b","type":"folder","name":"B","children":[
+				  {"id":"c","type":"folder","name":"C","children":[{"id":"d","type":"folder","name":"D","children":[]}]}]}]}]}}
+				""";
+		mvc.perform(put(base).cookie(owner).contentType(MediaType.APPLICATION_JSON).content(tooDeep)).andExpect(status().isBadRequest());
+		// A folder needs a name
+		mvc.perform(put(base).cookie(owner).contentType(MediaType.APPLICATION_JSON).content("{\"layout\":{\"nodes\":[{\"id\":\"a\",\"type\":\"folder\",\"name\":\" \"}]}}"))
+				.andExpect(status().isBadRequest());
+
+		// Front desk cannot see or change the provider layout
+		mvc.perform(get(base).cookie(session(org, "FRONT"))).andExpect(status().isForbidden());
+
+		// Reset goes back to the default
+		mvc.perform(delete(base).cookie(owner)).andExpect(status().isOk());
+		mvc.perform(get(base).cookie(owner)).andExpect(jsonPath("$.layout").doesNotExist());
 	}
 
 	@Test

@@ -50,7 +50,7 @@ public class TaskService {
 			boolean mine,
 			String tz
 	) {
-		support.requireAccess(principal);
+		support.require(principal, "crmtasks");
 		UUID orgId = support.orgId();
 		ZoneId zone = zone(tz);
 		LocalDate today = LocalDate.now(zone);
@@ -80,7 +80,7 @@ public class TaskService {
 
 	@Transactional
 	public TaskResponse create(UserPrincipal principal, TaskRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "crmtasks");
 		Patient patient = request.patientId() == null ? null : support.requirePatient(request.patientId());
 		CrmTask task = new CrmTask();
 		task.setCreatedByName(support.actorName(principal));
@@ -104,7 +104,7 @@ public class TaskService {
 
 	@Transactional
 	public TaskResponse update(UserPrincipal principal, UUID id, TaskRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "crmtasks");
 		CrmTask task = require(id);
 		UUID previousPatient = task.getPatientId();
 		Patient patient = request.patientId() == null ? null : support.requirePatient(request.patientId());
@@ -125,7 +125,7 @@ public class TaskService {
 
 	@Transactional
 	public TaskResponse complete(UserPrincipal principal, UUID id, CompleteTaskRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "crmtasks");
 		CrmTask task = require(id);
 		if (!task.isOpen()) {
 			throw ApiException.badRequest("This task is already closed.");
@@ -155,7 +155,7 @@ public class TaskService {
 
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "crmtasks");
 		CrmTask task = require(id);
 		repository.delete(task);
 		repository.flush();

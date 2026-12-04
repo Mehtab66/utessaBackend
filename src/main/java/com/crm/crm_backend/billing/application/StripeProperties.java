@@ -34,7 +34,7 @@ public record StripeProperties(
 	public StripeProperties {
 		currency = currency == null || currency.isBlank() ? "usd" : currency.trim().toLowerCase();
 		trialDays = trialDays <= 0 ? 14 : trialDays;
-		trialMaxMembers = trialMaxMembers <= 0 ? 10 : trialMaxMembers;
+		trialMaxMembers = trialMaxMembers <= 0 ? 5 : trialMaxMembers;
 		gracePeriodDays = gracePeriodDays < 0 ? 7 : gracePeriodDays;
 		connectTimeoutMs = connectTimeoutMs <= 0 ? 10_000 : connectTimeoutMs;
 		readTimeoutMs = readTimeoutMs <= 0 ? 30_000 : readTimeoutMs;

@@ -73,15 +73,17 @@ public class DocumentService {
 
 	void requireRead(UserPrincipal principal, String space) {
 		switch (space) {
-			case "VAULT" -> ops.requireAny(principal, OpsSupport.STAFF, OpsSupport.CREDS);
+			case "VAULT" -> ops.requireAny(principal, "docvault", OpsSupport.STAFF, OpsSupport.CREDS);
 			case "VENDOR" -> ops.require(principal, OpsSupport.VENDORS);
+			case "RESOURCES" -> ops.require(principal, "resources");
+			case "TRAINING" -> ops.require(principal, "training");
 			default -> ops.require(principal, OpsSupport.DASH);
 		}
 	}
 
 	void requireWrite(UserPrincipal principal, String space) {
 		switch (space) {
-			case "VAULT" -> ops.requireAny(principal, OpsSupport.STAFF, OpsSupport.CREDS);
+			case "VAULT" -> ops.requireAny(principal, "docvault", OpsSupport.STAFF, OpsSupport.CREDS);
 			case "VENDOR" -> ops.require(principal, OpsSupport.VENDORS);
 			default -> ops.requireAny(principal, OpsSupport.STAFF, OpsSupport.SETTINGS);
 		}
@@ -199,6 +201,38 @@ public class DocumentService {
 			String category, String docType, LocalDate expiresOn, String notes, String linkRef) {
 		String space = space(spaceIn);
 		requireWrite(principal, space);
+		return store(principal, space, file, folderId, vendorId, staffId, category, docType, expiresOn, notes, linkRef);
+	}
+
+	/**
+	 * Uploads a document to the signed-in person's own staff/provider record. The caller (My profile)
+	 * has already checked that {@code ownStaffId} is the record linked to this login.
+	 */
+	@Transactional
+	public FileResponse uploadToOwnRecord(UserPrincipal principal, UUID ownStaffId, MultipartFile file, String category,
+			String docType, LocalDate expiresOn, String notes) {
+		return store(principal, "VAULT", file, null, null, ownStaffId, category, docType, expiresOn, notes, null);
+	}
+
+	/** Files on one staff/provider record; the caller has already checked access to that record. */
+	@Transactional(readOnly = true)
+	public List<FileResponse> filesOfOwnRecord(UUID ownStaffId) {
+		return fileRepository.findByOrganizationIdAndStaffIdOrderByCreatedAtDesc(ops.orgId(), ownStaffId).stream()
+				.filter(f -> "VAULT".equals(f.getSpace())).map(this::toFile).toList();
+	}
+
+	/** Download a file only when it belongs to the given (already checked) staff/provider record. */
+	@Transactional(readOnly = true)
+	public Download downloadFromOwnRecord(UUID ownStaffId, UUID fileId) {
+		OpsFile f = requireFile(fileId);
+		if (!"VAULT".equals(f.getSpace()) || !ownStaffId.equals(f.getStaffId())) {
+			throw ApiException.notFound("File not found.");
+		}
+		return read(f);
+	}
+
+	private FileResponse store(UserPrincipal principal, String space, MultipartFile file, UUID folderId, UUID vendorId,
+			UUID staffId, String category, String docType, LocalDate expiresOn, String notes, String linkRef) {
 		if (file == null || file.isEmpty()) {
 			throw ApiException.badRequest("Choose a file to upload.");
 		}
@@ -302,6 +336,10 @@ public class DocumentService {
 	public Download download(UserPrincipal principal, UUID id) {
 		OpsFile f = requireFile(id);
 		requireRead(principal, f.getSpace());
+		return read(f);
+	}
+
+	private Download read(OpsFile f) {
 		if (f.getBodyText() != null) {
 			String name = f.getName().toLowerCase().endsWith(".txt") ? f.getName() : f.getName() + ".txt";
 			return new Download(name, "text/plain; charset=utf-8", f.getBodyText().getBytes(StandardCharsets.UTF_8));

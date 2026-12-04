@@ -1,6 +1,7 @@
 package com.crm.crm_backend.crm.application;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -12,6 +13,7 @@ import com.crm.crm_backend.crm.api.dto.ActivityDtos.ActivityResponse;
 import com.crm.crm_backend.crm.api.dto.OpportunityDtos.OpportunityRequest;
 import com.crm.crm_backend.crm.api.dto.OpportunityDtos.OpportunityResponse;
 import com.crm.crm_backend.crm.api.dto.OpportunityDtos.StageRequest;
+import com.crm.crm_backend.crm.domain.Activity;
 import com.crm.crm_backend.crm.domain.ActivityType;
 import com.crm.crm_backend.crm.domain.Opportunity;
 import com.crm.crm_backend.crm.domain.OpportunityStage;
@@ -44,7 +46,7 @@ public class OpportunityService {
 			UUID patientId,
 			String q
 	) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		UUID orgId = support.orgId();
 		List<Opportunity> rows = patientId != null
 				? repository.findByOrganizationIdAndPatientIdOrderByCreatedAtDesc(orgId, patientId)
@@ -61,14 +63,14 @@ public class OpportunityService {
 
 	@Transactional(readOnly = true)
 	public OpportunityResponse get(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		Opportunity o = require(id);
 		return CrmMapper.opportunity(o, support.requirePatient(o.getPatientId()));
 	}
 
 	@Transactional(readOnly = true)
 	public List<ActivityResponse> timeline(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		Opportunity o = require(id);
 		Patient patient = support.requirePatient(o.getPatientId());
 		return activityRepository.findByOrganizationIdAndOpportunityIdOrderByOccurredAtDesc(support.orgId(), id)
@@ -77,9 +79,25 @@ public class OpportunityService {
 				.toList();
 	}
 
+	/** Activity logged against any opportunity between {@code from} and {@code to} (default: last 30 days, max 1 year). */
+	@Transactional(readOnly = true)
+	public List<ActivityResponse> activity(UserPrincipal principal, Instant from, Instant to) {
+		support.require(principal, "opportunities");
+		Instant end = to != null ? to : Instant.now();
+		Instant start = from != null ? from : end.minus(30, ChronoUnit.DAYS);
+		Instant earliest = end.minus(366, ChronoUnit.DAYS);
+		if (start.isBefore(earliest)) {
+			start = earliest;
+		}
+		List<Activity> list = activityRepository
+				.findByOrganizationIdAndOpportunityIdIsNotNullAndOccurredAtBetweenOrderByOccurredAtDesc(support.orgId(), start, end);
+		Map<UUID, Patient> patients = support.patients(list.stream().map(Activity::getPatientId).toList());
+		return list.stream().map(a -> CrmMapper.activity(a, patients.get(a.getPatientId()))).toList();
+	}
+
 	@Transactional
 	public OpportunityResponse create(UserPrincipal principal, OpportunityRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		Patient patient = support.requirePatient(request.patientId());
 		Opportunity o = new Opportunity();
 		apply(o, request);
@@ -103,7 +121,7 @@ public class OpportunityService {
 
 	@Transactional
 	public OpportunityResponse update(UserPrincipal principal, UUID id, OpportunityRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		Opportunity o = require(id);
 		Patient patient = support.requirePatient(request.patientId());
 		OpportunityStage before = o.getStage();
@@ -118,7 +136,7 @@ public class OpportunityService {
 
 	@Transactional
 	public OpportunityResponse changeStage(UserPrincipal principal, UUID id, StageRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		Opportunity o = require(id);
 		OpportunityStage before = o.getStage();
 		if (before == request.stage()) {
@@ -156,7 +174,7 @@ public class OpportunityService {
 
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "opportunities");
 		repository.delete(require(id));
 	}
 

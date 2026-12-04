@@ -64,7 +64,7 @@ public class RecallService {
 
 	@Transactional(readOnly = true)
 	public List<RecallResponse> list(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "recalls");
 		List<Recall> rows = repository.findByOrganizationIdOrderByMissedAtDesc(support.orgId());
 		Map<UUID, Patient> patients = support.patients(rows.stream().map(Recall::getPatientId).toList());
 		Map<UUID, Appointment> rebooked = appointmentRepository.findAllById(rows.stream()
@@ -75,7 +75,7 @@ public class RecallService {
 
 	@Transactional
 	public RecallResponse attempt(UserPrincipal principal, UUID id, RecallAttemptRequest req) {
-		support.requireAccess(principal);
+		support.require(principal, "recalls");
 		Recall recall = require(id);
 		Patient patient = support.requirePatient(recall.getPatientId());
 		String outcome = req.outcome().trim().toUpperCase();
@@ -145,7 +145,7 @@ public class RecallService {
 
 	@Transactional
 	public RecallResponse reopen(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "recalls");
 		Recall recall = require(id);
 		recall.setStatus(Recall.Status.TO_CALL);
 		recall.setCloseReason(null);
@@ -156,13 +156,13 @@ public class RecallService {
 
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "recalls");
 		repository.delete(require(id));
 	}
 
 	@Transactional
 	public RecallImportResponse importRows(UserPrincipal principal, RecallImportRequest req) {
-		support.requireAccess(principal);
+		support.require(principal, "recalls");
 		if (req.rows().size() > MAX_IMPORT_ROWS) {
 			throw ApiException.badRequest("Up to " + MAX_IMPORT_ROWS + " rows per file.");
 		}

@@ -126,7 +126,7 @@ public class RingCentralService {
 
 	@Transactional(readOnly = true)
 	public RcStatus status(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		UUID orgId = support.orgId();
 		RcConnection mine = connections.findByOrganizationIdAndUserId(orgId, principal.userId()).orElse(null);
 		List<RcConnection> all = connections.findByOrganizationId(orgId);
@@ -158,7 +158,7 @@ public class RingCentralService {
 	// ── sign-in (OAuth authorization code) ──────────────────────────────
 
 	public AuthorizeResponse authorizeUrl(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		requireConfigured();
 		byte[] nonce = new byte[12];
 		RANDOM.nextBytes(nonce);
@@ -279,7 +279,7 @@ public class RingCentralService {
 
 	@Transactional
 	public void disconnect(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		connections.findByOrganizationIdAndUserId(support.orgId(), principal.userId()).ifPresent(c -> {
 			client.revoke(cipher.decrypt(c.getRefreshTokenEnc()));
 			connections.delete(c);
@@ -291,7 +291,7 @@ public class RingCentralService {
 	/** POST /restapi/v1.0/client-info/sip-provision — SIP credentials for the WebRTC phone. */
 	@Transactional(readOnly = true)
 	public WebPhoneResponse webPhone(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		requireConfigured();
 		RcConnection c = requireMine(principal);
 		try {
@@ -326,7 +326,7 @@ public class RingCentralService {
 
 	@Transactional(readOnly = true)
 	public List<RcCallResponse> callLog(UserPrincipal principal, int limit, boolean missedOnly) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		UUID orgId = support.orgId();
 		PageRequest page = PageRequest.of(0, Math.max(1, Math.min(limit, 200)));
 		List<RcCall> list = missedOnly
@@ -353,7 +353,7 @@ public class RingCentralService {
 	 */
 	@Transactional
 	public SyncResult syncMine(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		RcConnection c = requireMine(principal);
 		return sync(c.getId());
 	}

@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.organization.domain.Membership;
@@ -64,6 +65,7 @@ public class WorkspaceService {
 	private final WorkspaceNoteRepository notes;
 	private final AnnouncementRepository announcements;
 	private final MembershipRepository memberships;
+	private final PracticeRoles practiceRoles;
 	private final UserRepository users;
 
 	public WorkspaceService(
@@ -72,8 +74,10 @@ public class WorkspaceService {
 			WorkspaceNoteRepository notes,
 			AnnouncementRepository announcements,
 			MembershipRepository memberships,
-			UserRepository users
+			UserRepository users,
+			PracticeRoles practiceRoles
 	) {
+		this.practiceRoles = practiceRoles;
 		this.tasks = tasks;
 		this.events = events;
 		this.notes = notes;
@@ -319,6 +323,7 @@ public class WorkspaceService {
 	public List<TeamMember> team(UserPrincipal p) {
 		RoleGuard.requireOrgAccess(p, PERM);
 		List<Membership> ms = memberships.findByOrganizationId(org());
+		Map<String, String> names = practiceRoles.labels(org());
 		Map<UUID, User> byId = users.findAllById(ms.stream().map(Membership::getUserId).toList())
 				.stream().collect(Collectors.toMap(User::getId, Function.identity()));
 		Map<UUID, Long> open = new HashMap<>();
@@ -332,7 +337,9 @@ public class WorkspaceService {
 				.map(m -> {
 					User u = byId.get(m.getUserId());
 					return new TeamMember(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(),
-							m.getRole().name(), u.getId().equals(p.userId()), m.getCreatedAt(),
+							m.getRole().name(), names.getOrDefault(PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId()),
+									PracticeRoles.defaultName(m.getRole().name())),
+							u.getId().equals(p.userId()), m.getCreatedAt(),
 							open.getOrDefault(u.getId(), 0L));
 				})
 				.sorted(Comparator.comparing(TeamMember::you).reversed()

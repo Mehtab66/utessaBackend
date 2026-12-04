@@ -50,6 +50,9 @@ public class SecurityConfig {
 								"/api/v1/auth/resend-code",
 								"/api/v1/auth/logout"
 						).permitAll()
+						// Invite links: preview and accept happen before the person has an account
+						.requestMatchers(HttpMethod.GET, "/api/v1/invites/*").permitAll()
+						.requestMatchers(HttpMethod.POST, "/api/v1/invites/*/accept").permitAll()
 						.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 						.anyRequest().authenticated()
 				)

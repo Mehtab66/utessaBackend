@@ -32,6 +32,10 @@ public class Payer extends OpsEntity {
 	@Column(nullable = false)
 	private boolean active = true;
 
+	/** Whether the payer gets a column in the credentialing matrix. Hidden payers can still be used. */
+	@Column(name = "show_in_matrix", nullable = false)
+	private boolean showInMatrix = true;
+
 	@Column(name = "sort_order", nullable = false)
 	private int sortOrder;
 }

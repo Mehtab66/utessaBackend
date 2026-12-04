@@ -59,6 +59,6 @@ public final class CrmOverviewDtos {
 	public record SearchResult(String type, UUID id, String title, String subtitle, String link) {
 	}
 
-	public record TeamMember(UUID userId, String fullName, String email, String role) {
+	public record TeamMember(UUID userId, String fullName, String email, String role, String roleName) {
 	}
 }

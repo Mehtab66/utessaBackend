@@ -27,13 +27,15 @@ public final class OpsDtos {
 			Integer typicalDays,
 			Integer recredMonths,
 			Boolean active,
-			Integer sortOrder
+			Integer sortOrder,
+			Boolean showInMatrix
 	) {
 	}
 
 	public record PayerResponse(
 			UUID id, String name, String shortName, String payerType, String method,
-			Integer typicalDays, Integer recredMonths, boolean active, int sortOrder
+			Integer typicalDays, Integer recredMonths, boolean active, int sortOrder,
+			boolean showInMatrix
 	) {
 	}
 
@@ -74,11 +76,12 @@ public final class OpsDtos {
 			@NotBlank @Size(max = 200) String name,
 			@Size(max = 80) String facilityType,
 			@Size(max = 255) String contact,
-			Integer cycleMonths
+			Integer cycleMonths,
+			Boolean showInMatrix
 	) {
 	}
 
-	public record FacilityResponse(UUID id, String name, String facilityType, String contact, Integer cycleMonths) {
+	public record FacilityResponse(UUID id, String name, String facilityType, String contact, Integer cycleMonths, boolean showInMatrix) {
 	}
 
 	public record PrivilegeRequest(
@@ -383,5 +386,12 @@ public final class OpsDtos {
 	}
 
 	public record InventoryAccess(boolean admin) {
+	}
+
+	/** The practice's profile folder layout; layout is null while the practice still uses the default. */
+	public record ProfileLayoutResponse(String scope, Map<String, Object> layout, boolean canEdit, String updatedBy, Instant updatedAt) {
+	}
+
+	public record ProfileLayoutRequest(@NotNull Map<String, Object> layout) {
 	}
 }

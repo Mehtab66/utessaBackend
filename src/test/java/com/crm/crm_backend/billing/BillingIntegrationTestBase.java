@@ -1,5 +1,15 @@
 package com.crm.crm_backend.billing;
 
+import com.crm.crm_backend.identity.domain.User;
+import com.crm.crm_backend.identity.infrastructure.UserRepository;
+import com.crm.crm_backend.organization.domain.Membership;
+import com.crm.crm_backend.organization.domain.OrgRole;
+import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
+import com.crm.crm_backend.shared.security.JwtService;
+import com.crm.crm_backend.shared.security.SessionCookieService;
+
+import jakarta.servlet.http.Cookie;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -39,6 +49,35 @@ public abstract class BillingIntegrationTestBase {
 
 	@Autowired
 	protected OrganizationSubscriptionRepository subscriptions;
+
+	@Autowired
+	protected UserRepository userRepository;
+
+	@Autowired
+	protected MembershipRepository membershipRepository;
+
+	@Autowired
+	protected JwtService jwtService;
+
+	/**
+	 * A session cookie for a real user with a membership in the practice. The backend reads the role from
+	 * the live membership on every request, so a token for someone who is not a member is refused.
+	 */
+	protected Cookie memberSession(UUID orgId, String role) {
+		User u = new User();
+		u.setEmail(role.toLowerCase() + "-" + UUID.randomUUID() + "@example.test");
+		u.setPasswordHash("x");
+		u.setFullName(role + " Tester");
+		u.setEmailVerified(true);
+		u = userRepository.saveAndFlush(u);
+		Membership m = new Membership();
+		m.setUserId(u.getId());
+		m.setOrganizationId(orgId);
+		m.setRole(OrgRole.valueOf(role));
+		membershipRepository.saveAndFlush(m);
+		String token = jwtService.generateToken(u.getId(), orgId, u.getEmail(), role, true, false);
+		return new Cookie(SessionCookieService.COOKIE_NAME, token);
+	}
 
 	@BeforeEach
 	void stubPrices() {

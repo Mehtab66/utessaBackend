@@ -34,8 +34,7 @@ class ModuleAccessIntegrationTest extends BillingIntegrationTestBase {
 	SubscriptionItemRepository items;
 
 	private Cookie sessionFor(UUID orgId) {
-		String token = jwt.generateToken(UUID.randomUUID(), orgId, "owner@example.test", "OWNER", true, false);
-		return new Cookie(SessionCookieService.COOKIE_NAME, token);
+		return memberSession(orgId, "OWNER");
 	}
 
 	@Test

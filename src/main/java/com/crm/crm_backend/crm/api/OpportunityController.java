@@ -1,8 +1,10 @@
 package com.crm.crm_backend.crm.api;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -46,6 +48,16 @@ public class OpportunityController {
 			@RequestParam(required = false) String q
 	) {
 		return service.list(principal, stage, ownerUserId, patientId, q);
+	}
+
+	/** Activity across all opportunities in a time window, for the report's activity tracker. */
+	@GetMapping("/activity")
+	public List<ActivityResponse> activity(
+			@AuthenticationPrincipal UserPrincipal principal,
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to
+	) {
+		return service.activity(principal, from, to);
 	}
 
 	@GetMapping("/{id}")

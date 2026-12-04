@@ -90,7 +90,7 @@ public final class CrmMapper {
 				r.getDiagnosisCodes(), r.getInsurancePayer(), r.getAuthorizationNumber(),
 				r.getAuthorizationExpiresOn(), r.getReceivedOn(), r.getDueOn(), r.getAssignedUserId(),
 				r.getAssignedName(), r.getClosedReason(), r.getClosedAt(), r.getNotes(), overdue,
-				r.getCreatedAt(), r.getUpdatedAt()
+				r.getCreatedAt(), r.getUpdatedAt(), r.getSourceFaxId()
 		);
 	}
 

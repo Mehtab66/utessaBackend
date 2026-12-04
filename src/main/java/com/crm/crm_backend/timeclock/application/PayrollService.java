@@ -91,7 +91,7 @@ public class PayrollService {
 				continue; // nobody to pay: skip people with no time at all
 			}
 			Timesheet sheet = sheets.get(m.userId());
-			rows.add(new PayrollRow(m.userId(), m.name(), m.email(), m.role(), t.regularMinutes(), t.overtimeMinutes(),
+			rows.add(new PayrollRow(m.userId(), m.name(), m.email(), m.role(), m.roleName(), t.regularMinutes(), t.overtimeMinutes(),
 					t.ptoMinutes(), t.breakMinutes(), t.paidMinutes(), inRange.size(), inRange.stream().anyMatch(TimeEntry::isOpen),
 					isPeriod ? (sheet == null ? Timesheet.OPEN : sheet.getStatus()) : null));
 			sum = sum.plus(t);
@@ -107,7 +107,7 @@ public class PayrollService {
 		for (PayrollRow r : v.rows()) {
 			sb.append(cell(r.name())).append(',')
 					.append(cell(r.email())).append(',')
-					.append(cell(r.role())).append(',')
+					.append(cell(r.roleName())).append(',')
 					.append(v.from()).append(',')
 					.append(v.to()).append(',')
 					.append(hours(r.regularMinutes())).append(',')

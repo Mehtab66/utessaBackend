@@ -20,6 +20,10 @@ public interface StaffMemberRepository extends JpaRepository<StaffMember, UUID> 
 
 	Optional<StaffMember> findByIdAndOrganizationId(UUID id, UUID organizationId);
 
+	Optional<StaffMember> findByOrganizationIdAndUserId(UUID organizationId, UUID userId);
+
+	List<StaffMember> findByOrganizationIdAndUserIdIsNotNull(UUID organizationId);
+
 	long countByOrganizationIdAndProvider(UUID organizationId, boolean provider);
 
 	long countByOrganizationIdAndStatus(UUID organizationId, EmploymentStatus status);

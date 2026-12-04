@@ -9,6 +9,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import com.crm.crm_backend.identity.application.LastSeenTracker;
+import com.crm.crm_backend.organization.application.MembershipAccess;
+import com.crm.crm_backend.organization.application.RolePermissions;
 import com.crm.crm_backend.shared.tenant.TenantContext;
 
 import jakarta.servlet.FilterChain;
@@ -28,10 +31,19 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 			"/api/v1/auth/logout"
 	);
 
-	private final JwtService jwtService;
+	static final String PUBLIC_INVITE_PREFIX = "/api/v1/invites/";
 
-	public JwtAuthFilter(JwtService jwtService) {
+	private final JwtService jwtService;
+	private final MembershipAccess membershipAccess;
+	private final RolePermissions rolePermissions;
+	private final LastSeenTracker lastSeen;
+
+	public JwtAuthFilter(JwtService jwtService, MembershipAccess membershipAccess, RolePermissions rolePermissions,
+			LastSeenTracker lastSeen) {
 		this.jwtService = jwtService;
+		this.membershipAccess = membershipAccess;
+		this.rolePermissions = rolePermissions;
+		this.lastSeen = lastSeen;
 	}
 
 	@Override
@@ -53,6 +65,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 		if ("POST".equalsIgnoreCase(method) && PUBLIC_AUTH_PATHS.contains(path)) {
 			return true;
 		}
+		// Invite links: opened before the person has an account
+		if (path.startsWith(PUBLIC_INVITE_PREFIX) && ("GET".equalsIgnoreCase(method) || "POST".equalsIgnoreCase(method))) {
+			return true;
+		}
 		return false;
 	}
 
@@ -62,24 +78,49 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 		try {
 			String token = resolveToken(request);
 			if (token != null && !token.isBlank()) {
+				UserPrincipal principal;
+				java.util.UUID customRoleId = null;
 				try {
-					UserPrincipal principal = jwtService.parse(token);
-					UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-							principal, null, principal.getAuthorities());
-					SecurityContextHolder.getContext().setAuthentication(auth);
-					TenantContext.set(principal.organizationId(), principal.userId(), principal.role());
+					principal = jwtService.parse(token);
 				} catch (Exception ex) {
-					SecurityContextHolder.clearContext();
-					response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-					response.setContentType("application/json");
-					response.getWriter().write("{\"message\":\"Invalid or expired session\"}");
+					reject(response, "Invalid or expired session");
 					return;
+				}
+				// Strict role-based access: the role always comes from the live membership, never
+				// from the token alone, so role changes and removals apply on the next request.
+				if (!principal.superAdmin() && principal.organizationId() != null) {
+					var access = membershipAccess.current(principal.userId(), principal.organizationId());
+					if (access.isEmpty()) {
+						reject(response, "Your access to this practice was removed.");
+						return;
+					}
+					customRoleId = access.get().customRoleId();
+					if (!access.get().role().equals(principal.role())) {
+						principal = new UserPrincipal(principal.userId(), principal.organizationId(), principal.email(),
+								access.get().role(), principal.emailVerified(), false);
+					}
+				}
+				UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+						principal, null, principal.getAuthorities());
+				SecurityContextHolder.getContext().setAuthentication(auth);
+				TenantContext.set(principal.organizationId(), principal.userId(), principal.role());
+				if (!principal.superAdmin() && principal.organizationId() != null) {
+					// The practice's own page access for this role (or the defaults)
+					TenantContext.setPermissions(rolePermissions.effective(principal.organizationId(), principal.role(), customRoleId));
+					lastSeen.touch(principal.userId());
 				}
 			}
 			filterChain.doFilter(request, response);
 		} finally {
 			TenantContext.clear();
 		}
+	}
+
+	private void reject(HttpServletResponse response, String message) throws IOException {
+		SecurityContextHolder.clearContext();
+		response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+		response.setContentType("application/json");
+		response.getWriter().write("{\"message\":\"" + message + "\"}");
 	}
 
 	private String resolveToken(HttpServletRequest request) {

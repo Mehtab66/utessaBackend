@@ -78,11 +78,11 @@ public class VerificationService {
 				  <title>Verification Code</title>
 				</head>
 				<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f7f8fb; padding: 30px; margin: 0;">
-				  <div style="max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 8px; padding: 32px; border: 1px solid #e5e7eb; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+				  <div style="max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 5px; padding: 32px; border: 1px solid #e5e7eb; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
 				    <h2 style="color: #0f172a; margin-top: 0; font-size: 20px;">Verify your email</h2>
 				    <p style="color: #475569; font-size: 14px; line-height: 1.5;">Welcome to Utessa. Please enter the following 6-digit verification code to complete your signup:</p>
 				    <div style="text-align: center; margin: 28px 0;">
-				      <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0A7A82; background: #F0F9F8; padding: 14px 28px; border-radius: 6px; display: inline-block; font-family: monospace;">
+				      <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0A7A82; background: #F0F9F8; padding: 14px 28px; border-radius: 5px; display: inline-block; font-family: monospace;">
 				        """ + code + """
 				      </span>
 				    </div>

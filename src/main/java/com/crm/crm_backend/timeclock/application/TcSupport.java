@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.organization.domain.Membership;
@@ -57,8 +58,11 @@ public class TcSupport {
 	private final TimesheetRepository timesheets;
 	private final PtoRequestRepository pto;
 
+	private final PracticeRoles practiceRoles;
+
 	public TcSupport(TcSettingsRepository settingsRepo, MembershipRepository memberships, UserRepository users,
-			TimesheetRepository timesheets, PtoRequestRepository pto) {
+			TimesheetRepository timesheets, PtoRequestRepository pto, PracticeRoles practiceRoles) {
+		this.practiceRoles = practiceRoles;
 		this.settingsRepo = settingsRepo;
 		this.memberships = memberships;
 		this.users = users;
@@ -148,13 +152,14 @@ public class TcSupport {
 	/** Practice members by user id, sorted by name. */
 	public Map<UUID, Member> members(UUID org) {
 		List<Membership> list = memberships.findByOrganizationId(org);
+		Map<String, String> names = practiceRoles.labels(org);
 		Map<UUID, User> byId = users.findAllById(list.stream().map(Membership::getUserId).toList()).stream()
 				.collect(Collectors.toMap(User::getId, Function.identity()));
 		return list.stream()
 				.filter(m -> byId.containsKey(m.getUserId()))
 				.map(m -> {
 					User u = byId.get(m.getUserId());
-					return new Member(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name());
+					return new Member(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name(), roleName(names, m));
 				})
 				.sorted(Comparator.comparing(Member::name, String.CASE_INSENSITIVE_ORDER))
 				.collect(Collectors.toMap(Member::userId, Function.identity(), (a, b) -> a, LinkedHashMap::new));
@@ -162,8 +167,14 @@ public class TcSupport {
 
 	public Member member(UUID org, UUID userId) {
 		return memberships.findByUserIdAndOrganizationId(userId, org)
-				.flatMap(m -> users.findById(userId).map(u -> new Member(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name())))
+				.flatMap(m -> users.findById(userId).map(u -> new Member(u.getId(), u.getFullName(), u.getEmail(), m.getRole().name(),
+						roleName(practiceRoles.labels(org), m))))
 				.orElseThrow(() -> ApiException.notFound("That person isn't a member of this practice."));
+	}
+
+	private static String roleName(Map<String, String> names, Membership m) {
+		String key = PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId());
+		return names.getOrDefault(key, PracticeRoles.defaultName(m.getRole().name()));
 	}
 
 	public String name(UUID userId) {

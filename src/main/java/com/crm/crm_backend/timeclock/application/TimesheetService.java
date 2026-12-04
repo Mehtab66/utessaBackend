@@ -158,7 +158,7 @@ public class TimesheetService {
 			int shifts = (int) list.stream().filter(e -> inPeriod(e, period, zone)).count();
 			boolean open = list.stream().anyMatch(e -> e.isOpen() && inPeriod(e, period, zone));
 			Timesheet t = sheets.get(m.userId());
-			rows.add(new TeamPeriodRow(m.userId(), m.name(), m.role(), t == null ? Timesheet.OPEN : t.getStatus(), totals, open,
+			rows.add(new TeamPeriodRow(m.userId(), m.name(), m.role(), m.roleName(), t == null ? Timesheet.OPEN : t.getStatus(), totals, open,
 					shifts, t == null ? null : t.getSubmittedAt()));
 		}
 		return new TeamPeriodView(period.start(), period.end(), TcSupport.period(s, period.start().minusDays(1)).start(),

@@ -71,7 +71,7 @@ public class TargetService {
 
 	@Transactional(readOnly = true)
 	public List<TargetResponse> list(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "crmdash");
 		Data data = load();
 		return repository.findByOrganizationIdOrderByPeriodStartDesc(support.orgId()).stream()
 				.map(t -> toResponse(t, data))

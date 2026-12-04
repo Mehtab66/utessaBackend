@@ -231,7 +231,7 @@ public class ClockService {
 			Instant since = open == null ? lastOut(list) : open.isOnBreak() ? open.getBreakStartedAt() : open.getClockIn();
 			boolean longShift = open != null && Duration.between(open.getClockIn(), now).compareTo(LONG_SHIFT) > 0;
 			TcSupport.DayOff dayOff = off.getOrDefault(m.userId(), Map.of()).get(today);
-			rows.add(new NowRow(m.userId(), m.name(), m.role(), state, since, todayMin, weekMin, longShift,
+			rows.add(new NowRow(m.userId(), m.name(), m.role(), m.roleName(), state, since, todayMin, weekMin, longShift,
 					dayOff == null ? null : String.join(", ", dayOff.labels())));
 		}
 		return rows;

@@ -145,8 +145,16 @@ public class EntitlementService {
 	 * paid seat count is reached. Use from any future invite / add-member flow.
 	 */
 	public void requireSeatForNewMember(UUID orgId) {
+		requireSeatForNewMember(orgId, 0);
+	}
+
+	/**
+	 * Like {@link #requireSeatForNewMember(UUID)}, but {@code reserved} seats are already promised to
+	 * open invites, so they are not free for one more person.
+	 */
+	public void requireSeatForNewMember(UUID orgId, int reserved) {
 		Entitlements e = forOrganization(orgId);
-		if (e.seatsLeft() > 0) {
+		if (e.seatsLeft() - Math.max(0, reserved) > 0) {
 			return;
 		}
 		throw new ApiException(HttpStatus.PAYMENT_REQUIRED, e.trialActive()

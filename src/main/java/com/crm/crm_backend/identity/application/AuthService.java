@@ -21,10 +21,12 @@ import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.onboarding.application.VerificationService;
 import com.crm.crm_backend.organization.application.SlugService;
+import com.crm.crm_backend.organization.application.RolePermissions;
 import com.crm.crm_backend.organization.domain.Membership;
 import com.crm.crm_backend.organization.domain.OrgRole;
 import com.crm.crm_backend.organization.domain.Organization;
 import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
+import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.AppProperties;
@@ -44,6 +46,8 @@ public class AuthService {
 	private final VerificationService verificationService;
 	private final SlugService slugService;
 	private final AppProperties appProperties;
+	private final RolePermissions rolePermissions;
+	private final PracticeRoles practiceRoles;
 
 	public AuthService(
 			UserRepository userRepository,
@@ -53,8 +57,11 @@ public class AuthService {
 			JwtService jwtService,
 			VerificationService verificationService,
 			SlugService slugService,
-			AppProperties appProperties
+			AppProperties appProperties,
+			RolePermissions rolePermissions,
+			PracticeRoles practiceRoles
 	) {
+		this.practiceRoles = practiceRoles;
 		this.userRepository = userRepository;
 		this.organizationRepository = organizationRepository;
 		this.membershipRepository = membershipRepository;
@@ -63,6 +70,7 @@ public class AuthService {
 		this.verificationService = verificationService;
 		this.slugService = slugService;
 		this.appProperties = appProperties;
+		this.rolePermissions = rolePermissions;
 	}
 
 	@Transactional
@@ -156,7 +164,7 @@ public class AuthService {
 				.orElseThrow(() -> ApiException.unauthorized("Organization not found."));
 		Membership membership = membershipRepository.findByUserIdAndOrganizationId(user.getId(), org.getId())
 				.orElseThrow(() -> ApiException.forbidden("You are not a member of this organization."));
-		return toOrgMe(user, org, membership.getRole().name());
+		return toOrgMe(user, org, membership);
 	}
 
 	@Transactional
@@ -188,7 +196,15 @@ public class AuthService {
 
 		User user = userRepository.findById(principal.userId())
 				.orElseThrow(() -> ApiException.unauthorized("User not found."));
-		return toOrgMe(user, org, principal.role());
+		Membership membership = membershipRepository.findByUserIdAndOrganizationId(user.getId(), org.getId())
+				.orElseThrow(() -> ApiException.forbidden("You are not a member of this organization."));
+		return toOrgMe(user, org, membership);
+	}
+
+	/** A fresh session for a user who just joined a practice (for example by accepting an invite). */
+	@Transactional(readOnly = true)
+	public AuthResponse sessionFor(User user) {
+		return issueAuth(user);
 	}
 
 	private AuthResponse issueAuth(User user) {
@@ -217,7 +233,7 @@ public class AuthService {
 				user.isEmailVerified(),
 				false
 		);
-		return new AuthResponse(token, toOrgMe(user, org, membership.getRole().name()));
+		return new AuthResponse(token, toOrgMe(user, org, membership));
 	}
 
 	private MeResponse toSuperAdminMe(User user) {
@@ -233,11 +249,16 @@ public class AuthService {
 				null,
 				null,
 				true,
-				Set.of()
+				Set.of(),
+				Set.of(),
+				null,
+				null
 		);
 	}
 
-	private MeResponse toOrgMe(User user, Organization org, String role) {
+	private MeResponse toOrgMe(User user, Organization org, Membership membership) {
+		String role = membership.getRole().name();
+		String roleKey = PracticeRoles.keyOf(role, membership.getCustomRoleId());
 		return new MeResponse(
 				user.getId(),
 				user.getEmail(),
@@ -250,7 +271,10 @@ public class AuthService {
 				org.getTrialStartsAt(),
 				org.getTrialEndsAt(),
 				org.isOnboardingDone(),
-				org.getEnabledServices()
+				org.getEnabledServices(),
+				rolePermissions.effective(org.getId(), role, membership.getCustomRoleId()),
+				roleKey,
+				practiceRoles.label(org.getId(), roleKey)
 		);
 	}
 

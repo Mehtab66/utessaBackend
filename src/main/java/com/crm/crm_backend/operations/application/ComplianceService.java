@@ -24,7 +24,9 @@ import com.crm.crm_backend.operations.domain.Privilege;
 import com.crm.crm_backend.operations.domain.StaffMember;
 import com.crm.crm_backend.operations.domain.TrackerRow;
 import com.crm.crm_backend.operations.domain.TrackerTab;
+import com.crm.crm_backend.operations.domain.OpsFile;
 import com.crm.crm_backend.operations.infrastructure.FacilityRepository;
+import com.crm.crm_backend.operations.infrastructure.OpsFileRepository;
 import com.crm.crm_backend.operations.infrastructure.PayerEnrollmentRepository;
 import com.crm.crm_backend.operations.infrastructure.PayerRepository;
 import com.crm.crm_backend.operations.infrastructure.PrivilegeRepository;
@@ -53,6 +55,7 @@ public class ComplianceService {
 	private final PrivilegeRepository privilegeRepository;
 	private final TrackerTabRepository tabRepository;
 	private final TrackerRowRepository rowRepository;
+	private final OpsFileRepository fileRepository;
 
 	public ComplianceService(
 			OpsSupport ops,
@@ -63,7 +66,8 @@ public class ComplianceService {
 			FacilityRepository facilityRepository,
 			PrivilegeRepository privilegeRepository,
 			TrackerTabRepository tabRepository,
-			TrackerRowRepository rowRepository
+			TrackerRowRepository rowRepository,
+			OpsFileRepository fileRepository
 	) {
 		this.ops = ops;
 		this.defaults = defaults;
@@ -74,6 +78,7 @@ public class ComplianceService {
 		this.privilegeRepository = privilegeRepository;
 		this.tabRepository = tabRepository;
 		this.rowRepository = rowRepository;
+		this.fileRepository = fileRepository;
 	}
 
 	@Transactional
@@ -89,6 +94,9 @@ public class ComplianceService {
 		Map<UUID, List<PayerEnrollment>> enrollments = enrollmentRepository.findByOrganizationId(org).stream().collect(Collectors.groupingBy(PayerEnrollment::getStaffId));
 		Map<UUID, List<Privilege>> privileges = privilegeRepository.findByOrganizationId(org).stream().collect(Collectors.groupingBy(Privilege::getStaffId));
 		Map<UUID, List<TrackerRow>> rows = rowRepository.findByOrganizationId(org).stream().filter(r -> tabs.containsKey(r.getTabId())).collect(Collectors.groupingBy(TrackerRow::getStaffId));
+		Map<UUID, List<OpsFile>> files = fileRepository.findByOrganizationIdAndSpaceOrderByCreatedAtDesc(org, "VAULT").stream()
+				.filter(f -> f.getStaffId() != null && f.getExpiresOn() != null)
+				.collect(Collectors.groupingBy(OpsFile::getStaffId));
 
 		List<ProviderCompliance> out = new ArrayList<>();
 		for (StaffMember m : staffRepository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(org, true)) {
@@ -98,13 +106,15 @@ public class ComplianceService {
 			out.add(evaluate(m, today, payers, facilities, tabs,
 					enrollments.getOrDefault(m.getId(), List.of()),
 					privileges.getOrDefault(m.getId(), List.of()),
-					rows.getOrDefault(m.getId(), List.of())));
+					rows.getOrDefault(m.getId(), List.of()),
+					files.getOrDefault(m.getId(), List.of())));
 		}
 		return out;
 	}
 
 	ProviderCompliance evaluate(StaffMember m, LocalDate today, Map<UUID, Payer> payers, Map<UUID, Facility> facilities,
-			Map<UUID, TrackerTab> tabs, List<PayerEnrollment> enrollments, List<Privilege> privileges, List<TrackerRow> rows) {
+			Map<UUID, TrackerTab> tabs, List<PayerEnrollment> enrollments, List<Privilege> privileges, List<TrackerRow> rows,
+			List<OpsFile> files) {
 		Tally t = new Tally(today);
 
 		// Core credentials on the provider record
@@ -137,47 +147,68 @@ public class ComplianceService {
 			}
 		}
 
-		// Payers
+		// Documents with an expiration date: only the newest copy of each document type counts,
+		// so an old copy that was replaced by a renewal does not show as expired.
+		Map<String, LocalDate> docExpiry = new java.util.TreeMap<>();
+		for (OpsFile f : files) {
+			String type = f.getDocType() == null || f.getDocType().isBlank() ? f.getName() : f.getDocType();
+			docExpiry.merge(type, f.getExpiresOn(), (a, b) -> a.isAfter(b) ? a : b);
+		}
+		docExpiry.forEach((type, exp) -> t.expiry("Document", type, exp, null));
+
+		// Payers. Each enrollment counts once in readiness (payerTotal); its open items are listed but not counted again.
 		int approved = 0;
+		int payersReady = 0;
 		for (PayerEnrollment e : enrollments) {
 			Payer p = payers.get(e.getPayerId());
 			String payer = p == null ? "Payer" : p.getShortName();
 			if ("Approved".equals(e.getStatus())) {
 				approved++;
-				if (e.getRecredDue() != null) {
-					t.expiry("Payer", payer + " re-credentialing", e.getRecredDue(), null);
+				if (e.getRecredDue() == null || t.flag("Payer", payer + " re-credentialing", e.getRecredDue())) {
+					payersReady++;
 				}
 			} else if ("Additional info requested".equals(e.getStatus())) {
-				t.action("Payer", payer + ": more information requested", e.getFollowUpOn());
+				t.list("Payer", payer + ": more information requested", "ACTION", e.getFollowUpOn());
 			} else if (OPEN_ENROLLMENT.contains(e.getStatus()) && e.getFollowUpOn() != null && e.getFollowUpOn().isBefore(today)) {
-				t.action("Payer", payer + ": follow-up overdue", e.getFollowUpOn());
+				t.list("Payer", payer + ": follow-up overdue", "ACTION", e.getFollowUpOn());
 			}
 		}
 		int payerTotal = (int) enrollments.stream().filter(e -> !"Not participating (by choice)".equals(e.getStatus())).count();
 
-		// Hospital privileges
+		// Hospital privileges. Each privilege counts once in readiness; applications still in process do not count either way.
 		int granted = 0;
+		int privilegesReady = 0;
+		int privilegesCounted = 0;
 		for (Privilege p : privileges) {
 			Facility f = facilities.get(p.getFacilityId());
 			String fac = f == null ? "Facility" : f.getName();
-			if ("Granted".equals(p.getStatus()) || "Temporary privileges".equals(p.getStatus())) {
+			boolean temporary = "Temporary privileges".equals(p.getStatus());
+			if ("Granted".equals(p.getStatus()) || temporary) {
 				granted++;
-				t.expiry("Privileges", fac + (p.getStatus().startsWith("Temporary") ? " temporary privileges end" : " reappointment"), p.getReappointDue(), null);
-			} else if (OPEN_PRIVILEGE.contains(p.getStatus())) {
-				t.pending();
+				privilegesCounted++;
+				String label = fac + (temporary ? " temporary privileges end" : " reappointment");
+				if (p.getReappointDue() == null) {
+					t.list("Privileges", label + " date not set", "MISSING", null);
+				} else if (t.flag("Privileges", label, p.getReappointDue())) {
+					privilegesReady++;
+				}
+			} else if (!OPEN_PRIVILEGE.contains(p.getStatus()) && !"Resigned / inactive".equals(p.getStatus())) {
+				privilegesCounted++;
 			}
 			if (p.getFppeDue() != null && "In progress".equals(p.getFppeStatus())) {
-				t.expiry("Privileges", fac + " FPPE", p.getFppeDue(), null);
+				t.flag("Privileges", fac + " FPPE", p.getFppeDue());
 			}
 		}
 
 		// Trackers
 		double credits = 0;
 		double need = 0;
+		boolean malTracked = false;
 		boolean hasMal = false;
 		for (TrackerTab tab : tabs.values()) {
 			List<TrackerRow> mine = rows.stream().filter(r -> r.getTabId().equals(tab.getId())).toList();
 			if ("mal".equals(tab.getCode()) && !tab.isHidden()) {
+				malTracked = true;
 				hasMal = !mine.isEmpty();
 			}
 			Map<String, Object> goal = tab.getGoal();
@@ -211,21 +242,22 @@ public class ComplianceService {
 				}
 			}
 		}
-		if (!hasMal) {
+		// Only flag malpractice when the practice tracks it (the tracker exists and is not hidden)
+		if (malTracked && !hasMal) {
 			t.missing("Malpractice", "Malpractice insurance not on file");
 		}
+		// CME: met counts as passed; short with the license renewal near is an action; short with the
+		// renewal far away is still in progress and does not count either way.
 		if (need > 0) {
 			if (credits >= need) {
 				t.ok();
 			} else if (m.getLicenseExpiresOn() != null && ChronoUnit.DAYS.between(today, m.getLicenseExpiresOn()) <= 180) {
 				t.action("CME", trim(need - credits) + " CME credits short", m.getLicenseExpiresOn());
-			} else {
-				t.checks++;
 			}
 		}
 
-		int denom = t.checks + payerTotal + privileges.size();
-		int okNum = t.okCount + approved + granted;
+		int denom = t.checks + payerTotal + privilegesCounted;
+		int okNum = t.okCount + payersReady + privilegesReady;
 		int readiness = denom == 0 ? 0 : (int) Math.round(okNum * 100.0 / denom);
 		List<ComplianceItem> items = t.items.stream()
 				.sorted(Comparator.comparingInt((ComplianceItem i) -> rank(i.state())).thenComparing(i -> i.days() == null ? Long.MAX_VALUE : i.days()))
@@ -294,10 +326,6 @@ public class ComplianceService {
 			okCount++;
 		}
 
-		void pending() {
-			// an application in process is neither done nor overdue: it does not count either way
-		}
-
 		void missing(String kind, String label) {
 			checks++;
 			items.add(new ComplianceItem(kind, label, "MISSING", null, null, null));
@@ -309,12 +337,32 @@ public class ComplianceService {
 			items.add(new ComplianceItem(kind, label, "ACTION", due, days, null));
 		}
 
+		/** Lists an open item without counting it as a check (used where readiness counts the record elsewhere). */
+		void list(String kind, String label, String state, LocalDate due) {
+			Long days = due == null ? null : ChronoUnit.DAYS.between(today, due);
+			items.add(new ComplianceItem(kind, label, state, due, days, null));
+		}
+
+		/** Lists an expired or soon-due date without counting it; returns true when the date has not passed. */
+		boolean flag(String kind, String label, LocalDate exp) {
+			long days = ChronoUnit.DAYS.between(today, exp);
+			if (days < 0) {
+				items.add(new ComplianceItem(kind, label, "EXPIRED", exp, days, null));
+				return false;
+			}
+			if (days <= DUE_WINDOW_DAYS) {
+				items.add(new ComplianceItem(kind, label, "DUE", exp, days, null));
+			}
+			return true;
+		}
+
 		void expiry(String kind, String label, LocalDate exp, String detail) {
-			checks++;
 			if (exp == null) {
-				okCount++;
+				// A record on file without an expiration date cannot be shown as current
+				missing(kind, label + " expiration date not set");
 				return;
 			}
+			checks++;
 			long days = ChronoUnit.DAYS.between(today, exp);
 			if (days < 0) {
 				items.add(new ComplianceItem(kind, label, "EXPIRED", exp, days, detail));

@@ -82,7 +82,7 @@ public class CallDeskService {
 
 	@Transactional(readOnly = true)
 	public CallerLookupResponse lookup(UserPrincipal principal, String phone) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = CrmSupport.normalizePhone(phone);
 		if (normalized == null || normalized.length() < 7) {
 			throw ApiException.badRequest("Enter at least 7 digits of the caller's phone number.");
@@ -124,7 +124,7 @@ public class CallDeskService {
 
 	@Transactional
 	public LogCallResponse logCall(UserPrincipal principal, LogCallRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = CrmSupport.normalizePhone(request.phone());
 		if (normalized == null) {
 			throw ApiException.badRequest("Phone number is required.");
@@ -182,7 +182,7 @@ public class CallDeskService {
 
 	@Transactional(readOnly = true)
 	public List<ActivityResponse> recentCalls(UserPrincipal principal, int limit) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		List<Activity> calls = activityRepository.findByOrganizationIdAndActivityTypeInOrderByOccurredAtDesc(
 				support.orgId(), CALL_TYPES, PageRequest.of(0, Math.max(1, Math.min(limit, 100))));
 		Map<UUID, Patient> patients = support.patients(calls.stream().map(Activity::getPatientId).toList());

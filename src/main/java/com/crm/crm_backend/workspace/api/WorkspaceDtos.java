@@ -86,7 +86,7 @@ public final class WorkspaceDtos {
 
 	/* ── Team directory ────────────────────────────────────── */
 	public record TeamMember(
-			UUID userId, String fullName, String email, String phone, String role,
+			UUID userId, String fullName, String email, String phone, String role, String roleName,
 			boolean you, Instant joinedAt, long openTasks
 	) {
 	}

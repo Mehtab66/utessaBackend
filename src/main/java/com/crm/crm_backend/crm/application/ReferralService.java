@@ -21,12 +21,14 @@ import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralRequest;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralResponse;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralStatusRequest;
 import com.crm.crm_backend.crm.domain.ActivityType;
+import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.crm.domain.Referral;
 import com.crm.crm_backend.crm.domain.ReferralPartner;
 import com.crm.crm_backend.crm.domain.ReferralStatus;
 import com.crm.crm_backend.crm.infrastructure.ActivityRepository;
+import com.crm.crm_backend.crm.infrastructure.FaxRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralPartnerRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
@@ -44,6 +46,7 @@ public class ReferralService {
 	private final ReferralPartnerRepository partnerRepository;
 	private final PatientRepository patientRepository;
 	private final ActivityRepository activityRepository;
+	private final FaxRepository faxRepository;
 	private final PatientService patientService;
 	private final TaskService taskService;
 	private final CrmSupport support;
@@ -53,6 +56,7 @@ public class ReferralService {
 			ReferralPartnerRepository partnerRepository,
 			PatientRepository patientRepository,
 			ActivityRepository activityRepository,
+			FaxRepository faxRepository,
 			PatientService patientService,
 			TaskService taskService,
 			CrmSupport support
@@ -61,6 +65,7 @@ public class ReferralService {
 		this.partnerRepository = partnerRepository;
 		this.patientRepository = patientRepository;
 		this.activityRepository = activityRepository;
+		this.faxRepository = faxRepository;
 		this.patientService = patientService;
 		this.taskService = taskService;
 		this.support = support;
@@ -70,7 +75,7 @@ public class ReferralService {
 
 	@Transactional(readOnly = true)
 	public List<PartnerResponse> partners(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.requireAccess(principal); // partner pickers appear on several CRM pages
 		UUID orgId = support.orgId();
 		List<Referral> referrals = repository.findByOrganizationIdOrderByReceivedOnDescCreatedAtDesc(orgId);
 		Map<UUID, List<Referral>> byPartner = referrals.stream()
@@ -86,7 +91,7 @@ public class ReferralService {
 
 	@Transactional
 	public PartnerResponse createPartner(UserPrincipal principal, PartnerRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		ReferralPartner partner = new ReferralPartner();
 		applyPartner(partner, request);
 		if (partner.getOwnerUserId() == null) {
@@ -98,7 +103,7 @@ public class ReferralService {
 
 	@Transactional
 	public PartnerResponse updatePartner(UserPrincipal principal, UUID id, PartnerRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		ReferralPartner partner = support.requirePartner(id);
 		applyPartner(partner, request);
 		ReferralPartner saved = partnerRepository.save(partner);
@@ -126,7 +131,7 @@ public class ReferralService {
 			boolean openOnly,
 			String q
 	) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		UUID orgId = support.orgId();
 		List<Referral> rows = patientId != null
 				? repository.findByOrganizationIdAndPatientIdOrderByReceivedOnDesc(orgId, patientId)
@@ -145,13 +150,13 @@ public class ReferralService {
 
 	@Transactional(readOnly = true)
 	public ReferralResponse get(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		return toResponse(require(id));
 	}
 
 	@Transactional(readOnly = true)
 	public List<ActivityResponse> timeline(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		Referral referral = require(id);
 		Patient patient = patientRepository.findById(referral.getPatientId()).orElse(null);
 		return activityRepository.findByOrganizationIdAndReferralIdOrderByOccurredAtDesc(support.orgId(), id).stream()
@@ -161,13 +166,24 @@ public class ReferralService {
 
 	@Transactional
 	public ReferralResponse create(UserPrincipal principal, ReferralRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		ReferralPartner partner = request.referralPartnerId() == null ? null : support.requirePartner(request.referralPartnerId());
+		Fax fax = null;
+		if (request.sourceFaxId() != null) {
+			fax = faxRepository.findByIdAndOrganizationId(request.sourceFaxId(), support.orgId())
+					.orElseThrow(() -> ApiException.notFound("Fax not found."));
+			if (!"IN".equals(fax.getDirection())) {
+				throw ApiException.badRequest("Only a received fax can become a referral.");
+			}
+		}
 		Patient patient = resolvePatient(principal, request, partner);
 
 		Referral referral = new Referral();
 		referral.setPatientId(patient.getId());
 		apply(referral, request);
+		if (fax != null) {
+			referral.setSourceFaxId(fax.getId());
+		}
 		if (referral.getDueOn() == null) {
 			referral.setDueOn(referral.getReceivedOn().plusDays(referral.getPriority() == Priority.URGENT ? 1 : 3));
 		}
@@ -185,8 +201,18 @@ public class ReferralService {
 		String from = partner != null ? partner.getName()
 				: saved.getReferringProviderName() != null ? saved.getReferringProviderName() : "an outside provider";
 		support.log(principal, ActivityType.SYSTEM, patient.getId(), null, saved.getId(),
-				"Referral received from " + from,
+				(fax != null ? "Referral received by fax from " : "Referral received from ") + from,
 				saved.getServiceRequested() == null ? saved.getReason() : "Requested: " + saved.getServiceRequested());
+		if (fax != null && fax.getPatientId() == null) {
+			// file the fax to the referred patient (a fax already filed elsewhere — e.g. a batch with
+			// several patients — keeps its first patient and is just linked)
+			fax.setPatientId(patient.getId());
+			fax.setDocumentType("Referral");
+			fax.setStatus("FILED");
+			fax.setFiledAt(Instant.now());
+			fax.setFiledByName(support.actorName(principal));
+			faxRepository.save(fax);
+		}
 		ZoneId zone = ZoneId.systemDefault();
 		taskService.createSystemTask(principal, patient.getId(), null, saved.getId(),
 				"Process referral: verify insurance & schedule " + patient.getFullName(), "INSURANCE_VERIFICATION",
@@ -197,7 +223,7 @@ public class ReferralService {
 
 	@Transactional
 	public ReferralResponse update(UserPrincipal principal, UUID id, ReferralRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		Referral referral = require(id);
 		if (request.referralPartnerId() != null) {
 			support.requirePartner(request.referralPartnerId());
@@ -218,7 +244,7 @@ public class ReferralService {
 
 	@Transactional
 	public ReferralResponse changeStatus(UserPrincipal principal, UUID id, ReferralStatusRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		Referral referral = require(id);
 		ReferralStatus before = referral.getStatus();
 		if (before == request.status()) {
@@ -252,7 +278,7 @@ public class ReferralService {
 
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "referrals");
 		repository.delete(require(id));
 	}
 

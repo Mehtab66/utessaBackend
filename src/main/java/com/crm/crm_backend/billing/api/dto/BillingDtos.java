@@ -281,4 +281,17 @@ public final class BillingDtos {
 			Instant scheduledChangeAt
 	) {
 	}
+
+	/** A saved card: only what is safe to show (never the full number). */
+	public record CardResponse(String brand, String last4, Integer expMonth, Integer expYear) {
+	}
+
+	public record PaymentMethodResponse(CardResponse card) {
+	}
+
+	public record SetupSessionResponse(String sessionId, String url) {
+	}
+
+	public record ConfirmCardRequest(String sessionId) {
+	}
 }

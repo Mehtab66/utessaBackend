@@ -77,7 +77,7 @@ public class AppointmentService {
 			UUID patientId,
 			String provider
 	) {
-		support.requireAccess(principal);
+		support.require(principal, "appointments");
 		UUID orgId = support.orgId();
 		List<Appointment> rows;
 		if (patientId != null) {
@@ -101,7 +101,7 @@ public class AppointmentService {
 
 	@Transactional
 	public AppointmentResponse create(UserPrincipal principal, AppointmentRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "appointments");
 		Patient patient = support.requirePatient(request.patientId());
 		Appointment a = new Appointment();
 		apply(a, request, patient);
@@ -124,7 +124,7 @@ public class AppointmentService {
 
 	@Transactional
 	public AppointmentResponse update(UserPrincipal principal, UUID id, AppointmentRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "appointments");
 		Appointment a = require(id);
 		Patient patient = support.requirePatient(request.patientId());
 		Instant previousStart = a.getStartsAt();
@@ -146,7 +146,7 @@ public class AppointmentService {
 
 	@Transactional
 	public AppointmentResponse changeStatus(UserPrincipal principal, UUID id, AppointmentStatusRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "appointments");
 		Appointment a = require(id);
 		Patient patient = support.requirePatient(a.getPatientId());
 		AppointmentStatus previous = a.getStatus();
@@ -164,7 +164,7 @@ public class AppointmentService {
 
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "appointments");
 		repository.delete(require(id));
 	}
 

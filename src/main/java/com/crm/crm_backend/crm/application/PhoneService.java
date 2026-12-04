@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.crm.crm_backend.crm.api.dto.PhoneDtos.ConfigRequest;
+import com.crm.crm_backend.crm.api.dto.PhoneDtos.FaxReferral;
 import com.crm.crm_backend.crm.api.dto.PhoneDtos.FaxResponse;
 import com.crm.crm_backend.crm.api.dto.PhoneDtos.FileFaxRequest;
 import com.crm.crm_backend.crm.api.dto.PhoneDtos.ForwardFaxRequest;
@@ -37,6 +38,7 @@ import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.PhoneConfig;
 import com.crm.crm_backend.crm.domain.PhoneMessage;
+import com.crm.crm_backend.crm.domain.Referral;
 import com.crm.crm_backend.crm.domain.ReferralPartner;
 import com.crm.crm_backend.crm.domain.Voicemail;
 import com.crm.crm_backend.crm.infrastructure.CrmIntegrationRepository;
@@ -45,6 +47,7 @@ import com.crm.crm_backend.crm.infrastructure.FaxSummary;
 import com.crm.crm_backend.crm.infrastructure.MessageRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.PhoneConfigRepository;
+import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
 import com.crm.crm_backend.crm.infrastructure.VoicemailRepository;
 import com.crm.crm_backend.operations.domain.StaffMember;
 import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
@@ -74,6 +77,7 @@ public class PhoneService {
 	private final StaffMemberRepository staff;
 	private final CrmSupport support;
 	private final RingCentralService ringCentral;
+	private final ReferralRepository referrals;
 	private final ObjectMapper json = new ObjectMapper();
 
 	public PhoneService(
@@ -85,7 +89,8 @@ public class PhoneService {
 			PatientRepository patients,
 			StaffMemberRepository staff,
 			CrmSupport support,
-			RingCentralService ringCentral
+			RingCentralService ringCentral,
+			ReferralRepository referrals
 	) {
 		this.messages = messages;
 		this.voicemails = voicemails;
@@ -96,13 +101,14 @@ public class PhoneService {
 		this.staff = staff;
 		this.support = support;
 		this.ringCentral = ringCentral;
+		this.referrals = referrals;
 	}
 
 	// ── overview & configuration ────────────────────────────────────────
 
 	@Transactional(readOnly = true)
 	public PhoneOverview overview(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		UUID orgId = support.orgId();
 		CrmIntegration phone = integrations.findByOrganizationIdAndKind(orgId, CrmIntegration.PHONE).orElse(null);
 		List<PhoneMessage> msgs = messages.findByOrganizationIdOrderByCreatedAtDesc(orgId);
@@ -130,7 +136,7 @@ public class PhoneService {
 
 	@Transactional
 	public Map<String, Object> saveMyConfig(UserPrincipal principal, ConfigRequest request) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		PhoneConfig cfg = configs.findByOrganizationIdAndUserId(support.orgId(), principal.userId()).orElseGet(() -> {
 			PhoneConfig c = new PhoneConfig();
 			c.setUserId(principal.userId());
@@ -272,7 +278,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public List<PhoneContact> contacts(UserPrincipal principal, String q, String group) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		UUID orgId = support.orgId();
 		String needle = q == null || q.isBlank() ? null : q.trim().toLowerCase();
 		String digits = CrmSupport.normalizePhone(q);
@@ -320,7 +326,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public List<ThreadSummary> threads(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		UUID orgId = support.orgId();
 		Map<String, List<PhoneMessage>> byPhone = messages.findByOrganizationIdOrderByCreatedAtDesc(orgId).stream()
 				.collect(Collectors.groupingBy(PhoneMessage::getPhoneNormalized, LinkedHashMap::new, Collectors.toList()));
@@ -333,7 +339,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public ThreadResponse thread(UserPrincipal principal, String phone) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = requirePhone(phone);
 		List<PhoneMessage> list = messages.findByOrganizationIdAndPhoneNormalizedOrderByCreatedAtAsc(support.orgId(), normalized);
 		List<PhoneMessage> newestFirst = new ArrayList<>(list);
@@ -344,7 +350,7 @@ public class PhoneService {
 
 	@Transactional
 	public void markRead(UserPrincipal principal, String phone) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = requirePhone(phone);
 		List<PhoneMessage> list = messages.findByOrganizationIdAndPhoneNormalizedOrderByCreatedAtAsc(support.orgId(), normalized);
 		Instant now = Instant.now();
@@ -354,7 +360,7 @@ public class PhoneService {
 
 	@Transactional
 	public MessageResponse sendText(UserPrincipal principal, SendTextRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = requirePhone(r.phone());
 		if (normalized.length() != 10) {
 			throw ApiException.badRequest("Enter a 10-digit mobile number.");
@@ -441,7 +447,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public List<VoicemailResponse> voicemails(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		List<Voicemail> list = voicemails.findByOrganizationIdOrderByReceivedAtDesc(support.orgId());
 		Map<UUID, Patient> ps = support.patients(list.stream().map(Voicemail::getPatientId).toList());
 		return list.stream().map(v -> toVoicemail(v, ps.get(v.getPatientId()))).toList();
@@ -449,7 +455,7 @@ public class PhoneService {
 
 	@Transactional
 	public VoicemailResponse logVoicemail(UserPrincipal principal, LogVoicemailRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String normalized = requirePhone(r.fromPhone());
 		Patient patient = matchPatient(normalized);
 		Voicemail v = new Voicemail();
@@ -470,7 +476,7 @@ public class PhoneService {
 
 	@Transactional
 	public VoicemailResponse setVoicemailStatus(UserPrincipal principal, UUID id, String status) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Voicemail v = voicemails.findByIdAndOrganizationId(id, support.orgId())
 				.orElseThrow(() -> ApiException.notFound("Voicemail not found."));
 		String s = status == null ? "" : status.toUpperCase();
@@ -500,10 +506,23 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public List<FaxResponse> faxes(UserPrincipal principal) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		List<FaxSummary> list = faxes.findByOrganizationIdOrderByCreatedAtDesc(support.orgId());
+		Map<UUID, List<FaxReferral>> linked = referralsByFax(list.stream().map(FaxSummary::getId).toList());
 		Map<UUID, Patient> ps = support.patients(list.stream().map(FaxSummary::getPatientId).toList());
-		return list.stream().map(f -> toFax(f, ps.get(f.getPatientId()))).toList();
+		return list.stream().map(f -> toFax(f, ps.get(f.getPatientId()), linked.getOrDefault(f.getId(), List.of()))).toList();
+	}
+
+	/** Referrals created from these faxes, grouped by fax, with the referred patient's name. */
+	private Map<UUID, List<FaxReferral>> referralsByFax(List<UUID> faxIds) {
+		if (faxIds.isEmpty()) {
+			return Map.of();
+		}
+		List<Referral> rs = referrals.findByOrganizationIdAndSourceFaxIdIn(support.orgId(), faxIds);
+		Map<UUID, Patient> ps = support.patients(rs.stream().map(Referral::getPatientId).toList());
+		return rs.stream().collect(Collectors.groupingBy(Referral::getSourceFaxId,
+				Collectors.mapping(r -> new FaxReferral(r.getId(), ps.get(r.getPatientId()) == null ? null : ps.get(r.getPatientId()).getFullName()),
+						Collectors.toList())));
 	}
 
 	/** Sends (queues) an outbound fax, or logs a received/scanned fax when direction = IN. */
@@ -520,7 +539,7 @@ public class PhoneService {
 			String coverNote,
 			MultipartFile file
 	) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		String dir = "IN".equalsIgnoreCase(direction) ? "IN" : "OUT";
 		String normalized = CrmSupport.normalizePhone(faxNumber);
 		if (normalized == null || normalized.length() != 10) {
@@ -578,7 +597,7 @@ public class PhoneService {
 
 	@Transactional
 	public FaxResponse fileFax(UserPrincipal principal, UUID id, FileFaxRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Fax f = requireFax(id);
 		if (!"IN".equals(f.getDirection())) {
 			throw ApiException.badRequest("Only received faxes are filed to a chart.");
@@ -598,7 +617,7 @@ public class PhoneService {
 
 	@Transactional
 	public FaxResponse forwardFax(UserPrincipal principal, UUID id, ForwardFaxRequest r) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Fax src = requireFax(id);
 		String normalized = CrmSupport.normalizePhone(r.faxNumber());
 		if (normalized == null || normalized.length() != 10) {
@@ -623,7 +642,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public Fax faxFile(UserPrincipal principal, UUID id) {
-		support.requireAccess(principal);
+		support.require(principal, "calls");
 		Fax f = requireFax(id);
 		if (f.getFileData() == null) {
 			throw ApiException.notFound("This fax has no document.");
@@ -640,14 +659,14 @@ public class PhoneService {
 		return new FaxResponse(f.getId(), f.getDirection(), f.getFaxNumber(), f.getPartyName(), f.getPatientId(),
 				p == null ? null : p.getFullName(), f.getSubject(), f.getDocumentType(), f.getPages(), f.getStatus(),
 				f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
-				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt());
+				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), referralsByFax(List.of(f.getId())).getOrDefault(f.getId(), List.of()));
 	}
 
-	private static FaxResponse toFax(FaxSummary f, Patient p) {
+	private static FaxResponse toFax(FaxSummary f, Patient p, List<FaxReferral> linked) {
 		return new FaxResponse(f.getId(), f.getDirection(), f.getFaxNumber(), f.getPartyName(), f.getPatientId(),
 				p == null ? null : p.getFullName(), f.getSubject(), f.getDocumentType(), f.getPages(), f.getStatus(),
 				f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
-				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt());
+				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), linked);
 	}
 
 	private static int countPages(byte[] bytes, String type) {

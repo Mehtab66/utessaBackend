@@ -50,11 +50,13 @@ public class BillingController {
 	private final com.crm.crm_backend.billing.application.CancellationService cancellation;
 	private final com.crm.crm_backend.billing.application.EntitlementService entitlements;
 	private final com.crm.crm_backend.billing.application.BillingAccess access;
+	private final com.crm.crm_backend.billing.application.PaymentMethodService paymentMethods;
 
 	public BillingController(BillingQueryService queries, BillingCustomerService customers, SubscriptionService subscriptions,
 			SubscriptionChangeService changes, com.crm.crm_backend.billing.application.CancellationService cancellation,
 			com.crm.crm_backend.billing.application.EntitlementService entitlements,
-			com.crm.crm_backend.billing.application.BillingAccess access) {
+			com.crm.crm_backend.billing.application.BillingAccess access,
+			com.crm.crm_backend.billing.application.PaymentMethodService paymentMethods) {
 		this.queries = queries;
 		this.customers = customers;
 		this.subscriptions = subscriptions;
@@ -62,6 +64,30 @@ public class BillingController {
 		this.cancellation = cancellation;
 		this.entitlements = entitlements;
 		this.access = access;
+		this.paymentMethods = paymentMethods;
+	}
+
+	/** The card used for the next payment (brand, last 4, expiry only). */
+	@GetMapping("/payment-method")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodResponse paymentMethod(
+			@AuthenticationPrincipal UserPrincipal principal) {
+		return paymentMethods.current(principal);
+	}
+
+	/** Starts a Stripe page where the customer enters a new card. */
+	@PostMapping("/payment-method/setup")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.SetupSessionResponse startCardUpdate(
+			@AuthenticationPrincipal UserPrincipal principal,
+			@RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String idempotencyKey) {
+		return paymentMethods.startUpdate(principal, idempotencyKey);
+	}
+
+	/** Called when Stripe sends the customer back; makes the new card the default. */
+	@PostMapping("/payment-method/confirm")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodResponse confirmCardUpdate(
+			@AuthenticationPrincipal UserPrincipal principal,
+			@RequestBody com.crm.crm_backend.billing.api.dto.BillingDtos.ConfirmCardRequest request) {
+		return paymentMethods.confirmUpdate(principal, request == null ? null : request.sessionId());
 	}
 
 	/** What the caller's practice may use right now (any member; drives what the app shows). */

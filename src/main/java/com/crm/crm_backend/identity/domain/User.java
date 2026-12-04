@@ -45,6 +45,10 @@ public class User {
 	@Column(name = "platform_role", nullable = false, columnDefinition = "platform_role")
 	private PlatformRole platformRole = PlatformRole.NONE;
 
+	/** Written only by LastSeenTracker, so a normal save never overwrites it with an old value. */
+	@Column(name = "last_seen_at", insertable = false, updatable = false)
+	private Instant lastSeenAt;
+
 	@Column(name = "created_at", nullable = false)
 	private Instant createdAt;
 

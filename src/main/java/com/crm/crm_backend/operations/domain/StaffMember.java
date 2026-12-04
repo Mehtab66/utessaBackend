@@ -96,6 +96,10 @@ public class StaffMember extends BaseTenantEntity {
 	@Column(name = "is_provider", nullable = false)
 	private boolean provider;
 
+	/** The Utessa login linked to this record (set when an invite is accepted or by an admin). */
+	@Column(name = "user_id")
+	private UUID userId;
+
 	@Enumerated(EnumType.STRING)
 	@JdbcTypeCode(SqlTypes.NAMED_ENUM)
 	@Column(nullable = false, columnDefinition = "employment_status")

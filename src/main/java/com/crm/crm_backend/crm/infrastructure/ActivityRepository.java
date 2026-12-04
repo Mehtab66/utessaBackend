@@ -19,6 +19,10 @@ public interface ActivityRepository extends JpaRepository<Activity, UUID> {
 
 	List<Activity> findByOrganizationIdAndReferralIdOrderByOccurredAtDesc(UUID organizationId, UUID referralId);
 
+	/** Everything logged against any opportunity in a time window (opportunities report tracker). */
+	List<Activity> findByOrganizationIdAndOpportunityIdIsNotNullAndOccurredAtBetweenOrderByOccurredAtDesc(
+			UUID organizationId, Instant from, Instant to);
+
 	List<Activity> findByOrganizationIdOrderByOccurredAtDesc(UUID organizationId, Pageable pageable);
 
 	List<Activity> findByOrganizationIdAndActivityTypeAndOccurredAtBetween(
