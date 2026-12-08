@@ -14,7 +14,10 @@ import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.operations.api.dto.DashboardSummaryResponse;
 import com.crm.crm_backend.operations.api.dto.DashboardSummaryResponse.AttentionItem;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
+import com.crm.crm_backend.operations.domain.InventoryItem;
 import com.crm.crm_backend.operations.domain.VendorBaaStatus;
+import com.crm.crm_backend.operations.infrastructure.InventoryItemRepository;
+import com.crm.crm_backend.operations.infrastructure.InventoryRequestRepository;
 import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
 import com.crm.crm_backend.operations.infrastructure.VendorRepository;
 import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
@@ -25,103 +28,115 @@ import com.crm.crm_backend.shared.tenant.TenantContext;
 @Service
 public class DashboardService {
 
+	/** Inventory requests that still need someone to act. */
+	private static final Set<String> OPEN_REQUESTS = Set.of("Requested", "Approved", "Ordered");
+
 	private final PatientRepository leadRepository;
 	private final StaffMemberRepository staffRepository;
 	private final VendorRepository vendorRepository;
 	private final OrganizationRepository organizationRepository;
+	private final InventoryItemRepository inventoryItems;
+	private final InventoryRequestRepository inventoryRequests;
 
 	public DashboardService(
 			PatientRepository leadRepository,
 			StaffMemberRepository staffRepository,
 			VendorRepository vendorRepository,
-			OrganizationRepository organizationRepository
+			OrganizationRepository organizationRepository,
+			InventoryItemRepository inventoryItems,
+			InventoryRequestRepository inventoryRequests
 	) {
 		this.leadRepository = leadRepository;
 		this.staffRepository = staffRepository;
 		this.vendorRepository = vendorRepository;
 		this.organizationRepository = organizationRepository;
+		this.inventoryItems = inventoryItems;
+		this.inventoryRequests = inventoryRequests;
 	}
 
+	/**
+	 * Counts and alerts for the caller's Home page. Each one is worked out only when the practice has
+	 * the module on and the caller's role can open the page it belongs to; the rest stay null.
+	 */
 	@Transactional(readOnly = true)
 	public DashboardSummaryResponse summary(UserPrincipal principal) {
 		RoleGuard.requireOrgAccess(principal, "dash");
 		var orgId = TenantContext.requireOrganizationId();
-		// Only surface alerts for the modules this practice actually turned on.
 		Set<String> enabled = organizationRepository.findById(orgId)
 				.map(o -> o.getEnabledServices() == null ? Set.<String>of() : Set.copyOf(o.getEnabledServices()))
 				.orElse(Set.of());
 		boolean crm = enabled.contains("crm");
 		boolean ops = enabled.contains("ops");
+		boolean seesLeads = crm && RoleGuard.has(principal, "patients");
+		boolean seesFollowUps = crm && (RoleGuard.has(principal, "patients") || RoleGuard.has(principal, "crmtasks"));
+		boolean seesProviders = ops && RoleGuard.has(principal, "creds");
+		boolean seesStaff = ops && RoleGuard.has(principal, "staff");
+		boolean seesVendors = ops && RoleGuard.has(principal, "vendors");
+		boolean seesInventory = ops && RoleGuard.has(principal, "inventory");
 
-		long leads = leadRepository.countByOrganizationIdAndLifecycleStageAndLeadStatusIn(
-				orgId,
-				Lifecycle.LEAD,
-				List.of(LeadStatus.NEW, LeadStatus.ATTEMPTING_CONTACT, LeadStatus.CONTACTED, LeadStatus.QUALIFIED,
-						LeadStatus.APPOINTMENT_SCHEDULED, LeadStatus.SHOWED)
-		);
-		long openFollowUps = leadRepository.countByOrganizationIdAndLifecycleStageAndLeadStatusIn(
-				orgId,
-				Lifecycle.LEAD,
-				List.of(LeadStatus.NEW, LeadStatus.ATTEMPTING_CONTACT, LeadStatus.CONTACTED, LeadStatus.QUALIFIED)
-		);
-		long providers = staffRepository.countByOrganizationIdAndProvider(orgId, true);
-		long onboarding = staffRepository.countByOrganizationIdAndStatus(orgId, EmploymentStatus.ONBOARDING);
-		long expiring = staffRepository.countExpiringLicenses(orgId, LocalDate.now().plusDays(60));
-		long baaGaps = vendorRepository.countByOrganizationIdAndBaaStatusIn(
-				orgId,
-				List.of(VendorBaaStatus.PENDING, VendorBaaStatus.MISSING)
-		);
+		List<LeadStatus> active = List.of(LeadStatus.NEW, LeadStatus.ATTEMPTING_CONTACT, LeadStatus.CONTACTED,
+				LeadStatus.QUALIFIED, LeadStatus.APPOINTMENT_SCHEDULED, LeadStatus.SHOWED);
+		List<LeadStatus> waiting = List.of(LeadStatus.NEW, LeadStatus.ATTEMPTING_CONTACT, LeadStatus.CONTACTED,
+				LeadStatus.QUALIFIED);
+		Long leads = seesLeads
+				? leadRepository.countByOrganizationIdAndLifecycleStageAndLeadStatusIn(orgId, Lifecycle.LEAD, active)
+				: null;
+		Long openFollowUps = seesFollowUps
+				? leadRepository.countByOrganizationIdAndLifecycleStageAndLeadStatusIn(orgId, Lifecycle.LEAD, waiting)
+				: null;
+		Long providers = seesProviders ? staffRepository.countByOrganizationIdAndProvider(orgId, true) : null;
+		Long expiring = seesProviders ? staffRepository.countExpiringLicenses(orgId, LocalDate.now().plusDays(60)) : null;
+		Long onboarding = seesStaff ? staffRepository.countByOrganizationIdAndStatus(orgId, EmploymentStatus.ONBOARDING) : null;
+		Long baaGaps = seesVendors
+				? vendorRepository.countByOrganizationIdAndBaaStatusIn(orgId, List.of(VendorBaaStatus.PENDING, VendorBaaStatus.MISSING))
+				: null;
+
+		Long itemCount = null;
+		Long lowStock = null;
+		Long openRequests = null;
+		if (seesInventory) {
+			List<InventoryItem> items = inventoryItems.findByOrganizationIdOrderByNameAsc(orgId);
+			itemCount = (long) items.size();
+			lowStock = items.stream()
+					.filter(i -> i.getReorderLevel() != null && i.getQty() <= i.getReorderLevel())
+					.count();
+			openRequests = inventoryRequests.findByOrganizationIdOrderByCreatedAtDesc(orgId).stream()
+					.filter(r -> OPEN_REQUESTS.contains(r.getStatus()))
+					.count();
+		}
 
 		List<AttentionItem> attention = new ArrayList<>();
-		if (crm && openFollowUps > 0) {
-			attention.add(new AttentionItem(
-					openFollowUps + " patient lead" + (openFollowUps == 1 ? "" : "s") + " need follow-up",
-					"Patient leads & calls",
-					"amber",
-					"crm"
-			));
+		if (openFollowUps != null && openFollowUps > 0) {
+			attention.add(new AttentionItem(plural(openFollowUps, "patient lead") + " need follow-up",
+					"Patient leads & calls", "amber", "crm"));
 		}
-		if (ops && expiring > 0) {
-			attention.add(new AttentionItem(
-					expiring + " provider license" + (expiring == 1 ? "" : "s") + " expire within 60 days",
-					"Credentials",
-					"red",
-					"ops"
-			));
+		if (expiring != null && expiring > 0) {
+			attention.add(new AttentionItem(plural(expiring, "provider license") + " expire within 60 days",
+					"Credentials", "red", "ops"));
 		}
-		if (ops && baaGaps > 0) {
-			attention.add(new AttentionItem(
-					baaGaps + " vendor BAA" + (baaGaps == 1 ? "" : "s") + " still open",
-					"Vendors",
-					"amber",
-					"ops"
-			));
+		if (baaGaps != null && baaGaps > 0) {
+			attention.add(new AttentionItem(plural(baaGaps, "vendor BAA") + " still open", "Vendors", "amber", "ops"));
 		}
-		if (ops && onboarding > 0) {
-			attention.add(new AttentionItem(
-					onboarding + " staff member" + (onboarding == 1 ? "" : "s") + " still onboarding",
-					"Staff",
-					"ink",
-					"ops"
-			));
+		if (onboarding != null && onboarding > 0) {
+			attention.add(new AttentionItem(plural(onboarding, "staff member") + " still onboarding", "Staff", "ink", "ops"));
+		}
+		if (lowStock != null && lowStock > 0) {
+			attention.add(new AttentionItem(plural(lowStock, "inventory item") + " at or below reorder level",
+					"Inventory", "red", "ops"));
+		}
+		if (openRequests != null && openRequests > 0) {
+			attention.add(new AttentionItem(plural(openRequests, "supply request") + " waiting",
+					"Inventory", "amber", "ops"));
 		}
 		if (attention.isEmpty()) {
-			attention.add(new AttentionItem(
-					"You're caught up",
-					"No urgent practice items right now",
-					"teal",
-					null
-			));
+			attention.add(new AttentionItem("You're caught up", "No urgent items right now", "teal", null));
 		}
 
-		return new DashboardSummaryResponse(
-				leads,
-				openFollowUps,
-				providers,
-				onboarding,
-				expiring,
-				baaGaps,
-				attention.stream().limit(4).toList()
-		);
+		return new DashboardSummaryResponse(leads, openFollowUps, providers, onboarding, expiring, baaGaps,
+				itemCount, lowStock, openRequests, attention.stream().limit(4).toList());
+	}
+
+	private static String plural(long n, String noun) {
+		return n + " " + noun + (n == 1 ? "" : "s");
 	}
 }

@@ -27,16 +27,20 @@ public class PtoService {
 
 	private final PtoRequestRepository repo;
 	private final TcSupport support;
+	private final BalanceService balances;
+	private final AlertService alerts;
 
-	public PtoService(PtoRequestRepository repo, TcSupport support) {
+	public PtoService(PtoRequestRepository repo, TcSupport support, BalanceService balances, AlertService alerts) {
 		this.repo = repo;
 		this.support = support;
+		this.balances = balances;
+		this.alerts = alerts;
 	}
 
 	/** scope "mine" (default) or "team" (managers). */
 	@Transactional(readOnly = true)
 	public List<PtoView> list(UserPrincipal p, String scope) {
-		support.require(p);
+		support.requireUseOrAdmin(p);
 		UUID org = support.org(p);
 		boolean team = "team".equalsIgnoreCase(scope);
 		if (team) {
@@ -79,6 +83,7 @@ public class PtoService {
 		if (clash) {
 			throw ApiException.conflict("You already have time off requested for some of those days.");
 		}
+		balances.requireAvailable(org, p.userId(), type, body.hours(), true, null, true);
 		PtoRequest r = new PtoRequest();
 		r.setOrganizationId(org);
 		r.setUserId(p.userId());
@@ -89,6 +94,10 @@ public class PtoService {
 		r.setReason(TcSupport.clean(body.reason(), 1000));
 		r.setStatus(PtoRequest.PENDING);
 		repo.save(r);
+		String name = support.name(p.userId());
+		alerts.notifyManagers(org, p.userId(), new AlertService.Alert("PTO_REQUESTED",
+				name + " asked for time off", TcSupport.label(type) + ", " + r.getStartDate() + " to " + r.getEndDate() + " ("
+						+ r.getHours().stripTrailingZeros().toPlainString() + " hours).", "/app/timeclock/time-off"));
 		return view(p, r, support.members(org));
 	}
 
@@ -100,12 +109,22 @@ public class PtoService {
 		if (!PtoRequest.PENDING.equals(r.getStatus())) {
 			throw ApiException.conflict("This request was already " + r.getStatus().toLowerCase() + ".");
 		}
+		if (approve) {
+			balances.requireAvailable(org, r.getUserId(), r.getPtoType(), r.getHours(), false, r.getId(), false);
+		}
 		r.setStatus(approve ? PtoRequest.APPROVED : PtoRequest.DENIED);
 		r.setDecidedBy(p.userId());
 		r.setDecidedByName(support.name(p.userId()));
 		r.setDecidedAt(Instant.now());
 		r.setDecisionNote(TcSupport.clean(note, 1000));
 		repo.save(r);
+		if (!r.getUserId().equals(p.userId())) {
+			alerts.notify(org, r.getUserId(), new AlertService.Alert(approve ? "PTO_APPROVED" : "PTO_DENIED",
+					"Your time off was " + (approve ? "approved" : "denied"),
+					TcSupport.label(r.getPtoType()) + ", " + r.getStartDate() + " to " + r.getEndDate()
+							+ (r.getDecisionNote() == null ? "." : ". " + support.name(p.userId()) + ": " + r.getDecisionNote()),
+					"/app/timeclock/time-off"));
+		}
 		return view(p, r, support.members(org));
 	}
 
@@ -119,8 +138,18 @@ public class PtoService {
 					? "Approved time off that has already started can only be cancelled by a manager."
 					: "You can only cancel your own requests.");
 		}
+		boolean wasApproved = PtoRequest.APPROVED.equals(r.getStatus());
 		r.setStatus(PtoRequest.CANCELLED);
 		repo.save(r);
+		if (!r.getUserId().equals(p.userId())) {
+			alerts.notify(org, r.getUserId(), new AlertService.Alert("PTO_CANCELLED", "Your time off was cancelled",
+					support.name(p.userId()) + " cancelled your " + TcSupport.label(r.getPtoType()).toLowerCase() + ", "
+							+ r.getStartDate() + " to " + r.getEndDate() + ".", "/app/timeclock/time-off"));
+		} else if (wasApproved) {
+			alerts.notifyManagers(org, p.userId(), new AlertService.Alert("PTO_CANCELLED",
+					support.name(p.userId()) + " cancelled approved time off", TcSupport.label(r.getPtoType()) + ", "
+							+ r.getStartDate() + " to " + r.getEndDate() + ".", "/app/timeclock/time-off"));
+		}
 		return view(p, r, support.members(org));
 	}
 
@@ -145,8 +174,11 @@ public class PtoService {
 		Member m = members.get(r.getUserId());
 		boolean canDecide = PtoRequest.PENDING.equals(r.getStatus()) && support.isAdmin(p)
 				&& (!r.getUserId().equals(p.userId()) || "OWNER".equalsIgnoreCase(p.role()));
+		String bank = BalanceService.bankOf(r.getPtoType());
+		BigDecimal available = bank != null && canDecide && support.settings(r.getOrganizationId()).isTrackBalances()
+				? balances.available(r.getOrganizationId(), r.getUserId(), bank) : null;
 		return new PtoView(r.getId(), r.getUserId(), m == null ? support.name(r.getUserId()) : m.name(), r.getPtoType(),
 				r.getStartDate(), r.getEndDate(), r.getHours(), r.getReason(), r.getStatus(), r.getDecidedByName(),
-				r.getDecidedAt(), r.getDecisionNote(), r.getCreatedAt(), canCancel(p, r), canDecide);
+				r.getDecidedAt(), r.getDecisionNote(), r.getCreatedAt(), canCancel(p, r), canDecide, bank, available);
 	}
 }

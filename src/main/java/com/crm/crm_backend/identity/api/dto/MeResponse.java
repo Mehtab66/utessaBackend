@@ -22,6 +22,8 @@ public record MeResponse(
 		/** The person's role key: a built-in role name, or the id of a role the practice added. */
 		String roleKey,
 		/** The role's name as the practice shows it. */
-		String roleName
+		String roleName,
+		/** Modules the practice's plan or trial allows right now (crm, ops, mkt, tc). */
+		Set<String> entitledModules
 ) {
 }

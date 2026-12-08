@@ -9,6 +9,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -21,26 +22,33 @@ import com.crm.crm_backend.timeclock.api.dto.TcDtos.Member;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.PayrollRow;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.PayrollView;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.Totals;
+import com.crm.crm_backend.timeclock.domain.PayRate;
 import com.crm.crm_backend.timeclock.domain.TcSettings;
 import com.crm.crm_backend.timeclock.domain.TimeEntry;
 import com.crm.crm_backend.timeclock.domain.Timesheet;
-import com.crm.crm_backend.timeclock.infrastructure.TimeEntryRepository;
 import com.crm.crm_backend.timeclock.infrastructure.TimesheetRepository;
 
-/** Hours per person for a date range (default: the current pay period), and the CSV for payroll. */
+/**
+ * Hours and gross pay per person for a date range (default: the current pay period), and the CSV for
+ * payroll. Pay for each day uses the rate in effect that day: regular hours x rate, overtime hours x
+ * rate x the overtime multiplier, paid time off hours x rate.
+ */
 @Service
 public class PayrollService {
 
 	private static final int MAX_DAYS = 62;
+	private static final BigDecimal SIXTY = BigDecimal.valueOf(60);
 
-	private final TimeEntryRepository entries;
 	private final TimesheetRepository timesheets;
 	private final TcSupport support;
+	private final TimesheetService sheetService;
+	private final PayRateService rates;
 
-	public PayrollService(TimeEntryRepository entries, TimesheetRepository timesheets, TcSupport support) {
-		this.entries = entries;
+	public PayrollService(TimesheetRepository timesheets, TcSupport support, TimesheetService sheetService, PayRateService rates) {
 		this.timesheets = timesheets;
 		this.support = support;
+		this.sheetService = sheetService;
+		this.rates = rates;
 	}
 
 	@Transactional(readOnly = true)
@@ -49,7 +57,6 @@ public class PayrollService {
 		UUID org = support.org(p);
 		TcSettings s = support.settings(org);
 		ZoneId zone = TcSupport.zone(s);
-		TimeCalc.Rules rules = TcSupport.rules(s);
 		TimeCalc.Period current = TcSupport.period(s, LocalDate.now(zone));
 		// No end date: the whole pay period containing "from" (or the current one).
 		TimeCalc.Period snapped = fromParam == null ? current : TcSupport.period(s, fromParam);
@@ -61,49 +68,88 @@ public class PayrollService {
 		if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_DAYS) {
 			throw ApiException.badRequest("Choose a range of " + MAX_DAYS + " days or less.");
 		}
+		TimeCalc.Period range = new TimeCalc.Period(from, to);
 		TimeCalc.Period exact = TcSupport.period(s, from);
 		boolean isPeriod = exact.start().equals(from) && exact.end().equals(to);
 		Instant now = Instant.now();
 
-		LocalDate weekFrom = TimeCalc.startOfWeek(from, rules.weekStart());
-		LocalDate weekTo = TimeCalc.startOfWeek(to, rules.weekStart()).plusDays(7);
-		Map<UUID, List<TimeEntry>> byUser = entries
-				.findByOrganizationIdAndClockInGreaterThanEqualAndClockInLessThanOrderByClockInAsc(
-						org, TcSupport.startOf(weekFrom, zone), TcSupport.startOf(weekTo, zone))
-				.stream().collect(Collectors.groupingBy(TimeEntry::getUserId));
-		Map<UUID, Map<LocalDate, TcSupport.DayOff>> off = support.timeOffAll(org, from, to);
+		TimesheetService.Bulk bulk = sheetService.bulk(org, s, range);
+		Map<UUID, NavigableMap<LocalDate, PayRate>> rateLines = rates.timeline(org);
 		Map<UUID, Timesheet> sheets = isPeriod
 				? timesheets.findByOrganizationIdAndPeriodStart(org, from).stream()
 						.collect(Collectors.toMap(Timesheet::getUserId, t -> t, (a, b) -> a))
 				: Map.of();
+		BigDecimal mult = s.getOtMultiplier() == null ? new BigDecimal("1.5") : s.getOtMultiplier();
 
 		List<PayrollRow> rows = new ArrayList<>();
 		Totals sum = Totals.ZERO;
+		BigDecimal gross = BigDecimal.ZERO.setScale(2);
+		int unapproved = 0;
+		int missing = 0;
 		for (Member m : support.members(org).values()) {
-			List<TimeEntry> list = byUser.getOrDefault(m.userId(), List.of());
-			Map<LocalDate, TimeCalc.DayTotals> days = TimeCalc.days(list, rules, from, to, now);
-			Totals t = TimesheetService.totals(days, off.getOrDefault(m.userId(), Map.of()));
-			List<TimeEntry> inRange = list.stream().filter(e -> {
-				LocalDate d = TimeCalc.workDate(e, zone);
-				return !d.isBefore(from) && !d.isAfter(to);
-			}).toList();
+			TimesheetService.Detail d = sheetService.detail(s, m.userId(), m.name(), range, now, bulk);
+			Totals t = d.totals();
+			List<TimeEntry> inRange = bulk.entries().getOrDefault(m.userId(), List.of()).stream()
+					.filter(e -> TimesheetService.inPeriod(e, range, zone)).toList();
 			if (t.paidMinutes() == 0 && inRange.isEmpty()) {
 				continue; // nobody to pay: skip people with no time at all
 			}
-			Timesheet sheet = sheets.get(m.userId());
+
+			// Pay, day by day at that day's rate
+			NavigableMap<LocalDate, PayRate> line = rateLines.get(m.userId());
+			Map<LocalDate, TcSupport.DayOff> off = bulk.off().getOrDefault(m.userId(), Map.of());
+			BigDecimal regPay = BigDecimal.ZERO;
+			BigDecimal otPay = BigDecimal.ZERO;
+			BigDecimal ptoPay = BigDecimal.ZERO;
+			boolean noRate = false;
+			for (TimeCalc.DayTotals day : d.days().values()) {
+				TcSupport.DayOff o = off.get(day.date());
+				long ptoMin = o == null ? 0 : o.minutes();
+				if (day.regularMinutes() == 0 && day.overtimeMinutes() == 0 && ptoMin == 0) {
+					continue;
+				}
+				PayRate r = PayRateService.on(line, day.date());
+				if (r == null) {
+					noRate = true;
+					continue;
+				}
+				BigDecimal perMin = r.getHourlyRate().divide(SIXTY, 10, RoundingMode.HALF_UP);
+				regPay = regPay.add(perMin.multiply(BigDecimal.valueOf(day.regularMinutes())));
+				otPay = otPay.add(perMin.multiply(mult).multiply(BigDecimal.valueOf(day.overtimeMinutes())));
+				ptoPay = ptoPay.add(perMin.multiply(BigDecimal.valueOf(ptoMin)));
+			}
+			PayRate last = PayRateService.on(line, to);
+			boolean hasAnyRate = line != null && !line.isEmpty();
+			BigDecimal rowGross = noRate ? null : money(regPay.add(otPay).add(ptoPay));
+			if (noRate) {
+				missing++;
+			} else {
+				gross = gross.add(rowGross);
+			}
+			String status = isPeriod ? (sheets.get(m.userId()) == null ? Timesheet.OPEN : sheets.get(m.userId()).getStatus()) : null;
+			if (status != null && !Timesheet.APPROVED.equals(status)) {
+				unapproved++;
+			}
 			rows.add(new PayrollRow(m.userId(), m.name(), m.email(), m.role(), m.roleName(), t.regularMinutes(), t.overtimeMinutes(),
 					t.ptoMinutes(), t.breakMinutes(), t.paidMinutes(), inRange.size(), inRange.stream().anyMatch(TimeEntry::isOpen),
-					isPeriod ? (sheet == null ? Timesheet.OPEN : sheet.getStatus()) : null));
+					status, t.paidBreakMinutes(), last == null ? null : last.getHourlyRate(), last != null && last.isOtExempt(),
+					hasAnyRate ? money(regPay) : null, hasAnyRate ? money(otPay) : null, hasAnyRate ? money(ptoPay) : null, rowGross,
+					noRate, d.flags()));
 			sum = sum.plus(t);
 		}
-		return new PayrollView(from, to, isPeriod, rows, sum);
+		return new PayrollView(from, to, isPeriod, rows, sum, gross, mult, unapproved, missing);
+	}
+
+	private static BigDecimal money(BigDecimal v) {
+		return v.setScale(2, RoundingMode.HALF_UP);
 	}
 
 	@Transactional(readOnly = true)
 	public String csv(UserPrincipal p, LocalDate from, LocalDate to) {
 		PayrollView v = report(p, from, to);
 		StringBuilder sb = new StringBuilder();
-		sb.append("Employee,Email,Role,Period start,Period end,Regular hours,Overtime hours,PTO hours,Total paid hours,Break hours,Shifts,Timesheet status\n");
+		sb.append("Employee,Email,Role,Period start,Period end,Regular hours,Overtime hours,PTO hours,Total paid hours,")
+				.append("Paid break hours,Unpaid break hours,Shifts,Hourly rate,Overtime exempt,Regular pay,Overtime pay,PTO pay,Gross pay,Timesheet status\n");
 		for (PayrollRow r : v.rows()) {
 			sb.append(cell(r.name())).append(',')
 					.append(cell(r.email())).append(',')
@@ -114,12 +160,23 @@ public class PayrollService {
 					.append(hours(r.overtimeMinutes())).append(',')
 					.append(hours(r.ptoMinutes())).append(',')
 					.append(hours(r.paidMinutes())).append(',')
+					.append(hours(r.paidBreakMinutes())).append(',')
 					.append(hours(r.breakMinutes())).append(',')
 					.append(r.shifts()).append(',')
+					.append(plain(r.hourlyRate())).append(',')
+					.append(r.otExempt() ? "Yes" : "No").append(',')
+					.append(plain(r.regularPay())).append(',')
+					.append(plain(r.overtimePay())).append(',')
+					.append(plain(r.ptoPay())).append(',')
+					.append(r.missingRate() ? cell("No pay rate") : plain(r.grossPay())).append(',')
 					.append(cell(r.timesheetStatus() == null ? "" : r.timesheetStatus()))
 					.append('\n');
 		}
 		return sb.toString();
+	}
+
+	private static String plain(BigDecimal v) {
+		return v == null ? "" : v.setScale(2, RoundingMode.HALF_UP).toPlainString();
 	}
 
 	static String hours(long minutes) {

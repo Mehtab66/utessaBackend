@@ -3,6 +3,7 @@ package com.crm.crm_backend.timeclock.application;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -12,8 +13,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -21,6 +24,10 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.organization.application.PracticeRoles;
+import com.crm.crm_backend.organization.application.RolePermissions;
+import com.crm.crm_backend.timeclock.domain.PayRate;
+import com.crm.crm_backend.timeclock.domain.ScheduleShift;
+import com.crm.crm_backend.timeclock.infrastructure.PayRateRepository;
 import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.organization.domain.Membership;
@@ -59,10 +66,15 @@ public class TcSupport {
 	private final PtoRequestRepository pto;
 
 	private final PracticeRoles practiceRoles;
+	private final PayRateRepository payRates;
+	private final RolePermissions rolePermissions;
 
 	public TcSupport(TcSettingsRepository settingsRepo, MembershipRepository memberships, UserRepository users,
-			TimesheetRepository timesheets, PtoRequestRepository pto, PracticeRoles practiceRoles) {
+			TimesheetRepository timesheets, PtoRequestRepository pto, PracticeRoles practiceRoles, PayRateRepository payRates,
+			RolePermissions rolePermissions) {
 		this.practiceRoles = practiceRoles;
+		this.payRates = payRates;
+		this.rolePermissions = rolePermissions;
 		this.settingsRepo = settingsRepo;
 		this.memberships = memberships;
 		this.users = users;
@@ -74,6 +86,11 @@ public class TcSupport {
 
 	public void require(UserPrincipal p) {
 		RoleGuard.requireOrgAccess(p, USE);
+	}
+
+	/** Own time clock or managing others: pages for either may read shared things like settings. */
+	public void requireUseOrAdmin(UserPrincipal p) {
+		RoleGuard.requireAny(p, USE, ADMIN);
 	}
 
 	public void requireAdmin(UserPrincipal p) {
@@ -132,7 +149,42 @@ public class TcSupport {
 
 	public static TimeCalc.Rules rules(TcSettings s) {
 		return new TimeCalc.Rules(zone(s), DayOfWeek.valueOf(s.getWeekStart()), minutes(s.getDailyOtHours()),
-				minutes(s.getWeeklyOtHours()), s.getRoundingMinutes());
+				minutes(s.getWeeklyOtHours()), s.getRoundingMinutes(), s.getRestBreakMinutes(), s.isRestBreakPaid());
+	}
+
+	/** The practice's rules for one person: no overtime for overtime-exempt (salaried) people. */
+	public static TimeCalc.Rules rulesFor(TcSettings s, UUID user, Set<UUID> exempt) {
+		TimeCalc.Rules r = rules(s);
+		return exempt.contains(user) ? r.withoutOvertime() : r;
+	}
+
+	/** People whose latest pay rate on or before {@code day} is marked overtime-exempt. */
+	public Set<UUID> exemptOn(UUID org, LocalDate day) {
+		Map<UUID, PayRate> latest = new HashMap<>();
+		for (PayRate r : payRates.findByOrganizationIdOrderByEffectiveFromAsc(org)) {
+			if (!r.getEffectiveFrom().isAfter(day)) {
+				latest.put(r.getUserId(), r);
+			}
+		}
+		Set<UUID> out = new HashSet<>();
+		latest.forEach((u, r) -> {
+			if (r.isOtExempt()) {
+				out.add(u);
+			}
+		});
+		return out;
+	}
+
+	/** People who manage time (hold "tcadmin" under the practice's role settings). */
+	public List<UUID> managers(UUID org) {
+		return memberships.findByOrganizationId(org).stream()
+				.filter(m -> rolePermissions.effective(org, m.getRole().name(), m.getCustomRoleId()).contains(ADMIN))
+				.map(Membership::getUserId)
+				.toList();
+	}
+
+	public Optional<String> email(UUID userId) {
+		return users.findById(userId).map(User::getEmail);
 	}
 
 	private static Integer minutes(BigDecimal hours) {
@@ -262,10 +314,71 @@ public class TcSupport {
 	/* ── Views ──────────────────────────────────────────────────────── */
 
 	public static EntryView view(TimeEntry e, String userName, TcSettings s, Instant now, boolean locked) {
+		return view(e, userName, s, now, locked, List.of());
+	}
+
+	/** {@code schedule}: the person's scheduled shifts around the entry, to work out late / left early. */
+	public static EntryView view(TimeEntry e, String userName, TcSettings s, Instant now, boolean locked, List<ScheduleShift> schedule) {
 		ZoneId zone = zone(s);
+		TimeCalc.Rules r = rules(s);
+		ScheduleShift plan = match(e, schedule, zone);
+		long late = 0;
+		long early = 0;
+		if (plan != null) {
+			late = lateBy(e.getClockIn(), plan.getStartsAt(), s.getLateGraceMinutes());
+			if (e.getClockOut() != null) {
+				long m = Duration.between(e.getClockOut(), plan.getEndsAt()).toMinutes();
+				early = m > s.getLateGraceMinutes() ? m : 0;
+			}
+		}
 		return new EntryView(e.getId(), e.getUserId(), userName, TimeCalc.workDate(e, zone), e.getClockIn(), e.getClockOut(),
-				TimeCalc.breakMinutes(e, now), e.getBreakStartedAt(), TimeCalc.workedMinutes(e, now, s.getRoundingMinutes()),
-				e.getNote(), e.getSource(), e.isEdited(), locked);
+				TimeCalc.breakMinutes(e, now, r), TimeCalc.paidBreakMinutes(e, now, r), e.getBreakStartedAt(),
+				e.getBreakStartedAt() == null ? null : (e.getBreakType() == null ? TimeEntry.MEAL : e.getBreakType()),
+				TimeCalc.workedMinutes(e, now, r), e.getNote(), e.getSource(), e.isEdited(), locked, e.isMealTaken(), e.isMealWaived(),
+				e.getBreakOverMinutes(), e.isAutoClosed(), plan == null ? null : plan.getStartsAt(), plan == null ? null : plan.getEndsAt(),
+				late, early);
+	}
+
+	/** Minutes late, or 0 when within the grace period. */
+	public static long lateBy(Instant punch, Instant start, int grace) {
+		long m = Duration.between(start, punch).toMinutes();
+		return m > grace ? m : 0;
+	}
+
+	/** The scheduled shift an entry belongs to: the one it overlaps most, else the nearest one that day. */
+	public static ScheduleShift match(TimeEntry e, List<ScheduleShift> schedule, ZoneId zone) {
+		if (schedule == null || schedule.isEmpty()) {
+			return null;
+		}
+		Instant in = e.getClockIn();
+		Instant out = e.getClockOut() == null ? Instant.now() : e.getClockOut();
+		LocalDate day = TimeCalc.workDate(e, zone);
+		ScheduleShift best = null;
+		long bestScore = Long.MIN_VALUE;
+		for (ScheduleShift sh : schedule) {
+			if (!sh.getUserId().equals(e.getUserId())) {
+				continue;
+			}
+			long overlap = Duration.between(max(in, sh.getStartsAt()), min(out, sh.getEndsAt())).toMinutes();
+			boolean sameDay = sh.getStartsAt().atZone(zone).toLocalDate().equals(day);
+			if (overlap <= 0 && !sameDay) {
+				continue;
+			}
+			long score = overlap > 0 ? 1_000_000 + overlap : -Math.abs(Duration.between(in, sh.getStartsAt()).toMinutes());
+			if (score > bestScore) {
+				bestScore = score;
+				best = sh;
+			}
+		}
+		return best;
+	}
+
+	private static Instant max(Instant a, Instant b) {
+		return a.isAfter(b) ? a : b;
+	}
+
+	private static Instant min(Instant a, Instant b) {
+		return a.isBefore(b) ? a : b;
 	}
 
 	public static String clean(String v, int max) {

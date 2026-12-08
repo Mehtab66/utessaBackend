@@ -49,6 +49,51 @@ public class TcSettings {
 	@Column(name = "allow_manual_entries", nullable = false)
 	private boolean allowManualEntries = true;
 
+	@Column(name = "rest_break_minutes", nullable = false)
+	private int restBreakMinutes = 10;
+
+	@Column(name = "rest_break_paid", nullable = false)
+	private boolean restBreakPaid = true;
+
+	@Column(name = "meal_break_minutes", nullable = false)
+	private int mealBreakMinutes = 30;
+
+	/** Ask about a meal break at clock-out when the shift is longer than this; null = never ask. */
+	@Column(name = "meal_break_after_hours")
+	private BigDecimal mealBreakAfterHours = BigDecimal.valueOf(6);
+
+	/** Close a forgotten shift after this many hours; null = never. */
+	@Column(name = "auto_clock_out_hours")
+	private BigDecimal autoClockOutHours = BigDecimal.valueOf(12);
+
+	@Column(name = "ot_multiplier", nullable = false)
+	private BigDecimal otMultiplier = new BigDecimal("1.5");
+
+	@Column(name = "late_grace_minutes", nullable = false)
+	private int lateGraceMinutes = 5;
+
+	/** How early staff may clock in before a scheduled shift; null = any time. */
+	@Column(name = "early_clock_in_minutes")
+	private Integer earlyClockInMinutes;
+
+	@Column(name = "track_balances", nullable = false)
+	private boolean trackBalances;
+
+	@Column(name = "pto_accrual_per_hours")
+	private BigDecimal ptoAccrualPerHours;
+
+	@Column(name = "pto_cap_hours")
+	private BigDecimal ptoCapHours;
+
+	@Column(name = "sick_accrual_per_hours")
+	private BigDecimal sickAccrualPerHours = BigDecimal.valueOf(30);
+
+	@Column(name = "sick_cap_hours")
+	private BigDecimal sickCapHours = BigDecimal.valueOf(40);
+
+	@Column(name = "email_alerts", nullable = false)
+	private boolean emailAlerts = true;
+
 	@Column(name = "updated_at", nullable = false)
 	private Instant updatedAt;
 

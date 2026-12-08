@@ -31,4 +31,17 @@ public class EntryAuditor {
 		a.setReason(TcSupport.clean(reason, 1000));
 		repo.save(a);
 	}
+
+	/** A change made by the system (no person), e.g. an automatic clock-out. */
+	public void recordSystem(TimeEntry entry, String action, String summary, String reason) {
+		EntryAudit a = new EntryAudit();
+		a.setOrganizationId(entry.getOrganizationId());
+		a.setEntryId(entry.getId());
+		a.setSubjectUserId(entry.getUserId());
+		a.setActorName("Utessa (automatic)");
+		a.setAction(action);
+		a.setSummary(summary);
+		a.setReason(TcSupport.clean(reason, 1000));
+		repo.save(a);
+	}
 }

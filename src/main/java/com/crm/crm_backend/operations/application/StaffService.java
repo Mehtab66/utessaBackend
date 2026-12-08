@@ -28,7 +28,8 @@ public class StaffService {
 
 	@Transactional(readOnly = true)
 	public List<StaffResponse> list(UserPrincipal principal, boolean providersOnly) {
-		RoleGuard.requireOrgAccess(principal, providersOnly ? "creds" : "staff");
+		// The document vault files papers by person, so vault users may read the names too.
+		RoleGuard.requireAny(principal, providersOnly ? "creds" : "staff", "docvault");
 		UUID orgId = TenantContext.requireOrganizationId();
 		List<StaffMember> rows = repository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(
 				orgId, providersOnly);

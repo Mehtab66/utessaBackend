@@ -26,10 +26,30 @@ public final class TimeCalc {
 	private TimeCalc() {
 	}
 
-	public record Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes) {
+	/**
+	 * The practice's rules. {@code restMinutes}/{@code restPaid}: a rest break is paid up to its planned
+	 * length when {@code restPaid}; time past that (and every meal break) is unpaid.
+	 */
+	public record Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes,
+			int restMinutes, boolean restPaid) {
+
+		public Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes) {
+			this(zone, weekStart, dailyOtMinutes, weeklyOtMinutes, roundingMinutes, 10, true);
+		}
+
+		/** Same rules with no overtime (salaried / overtime-exempt people). */
+		public Rules withoutOvertime() {
+			return new Rules(zone, weekStart, null, null, roundingMinutes, restMinutes, restPaid);
+		}
 	}
 
-	public record DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes) {
+	/** breakMinutes = unpaid breaks (taken off pay); paidBreakMinutes = paid rest breaks (inside worked time). */
+	public record DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes,
+			long paidBreakMinutes) {
+
+		public DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes) {
+			this(date, workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, 0);
+		}
 	}
 
 	public record Period(LocalDate start, LocalDate end) {
@@ -52,15 +72,23 @@ public final class TimeCalc {
 		return Instant.ofEpochSecond(rounded * 60);
 	}
 
-	/** Paid minutes of one shift: (out − in) − breaks. An open shift counts up to {@code now}, unrounded. */
+	/** Paid minutes of one shift: (out − in) − unpaid breaks. An open shift counts up to {@code now}, unrounded. */
 	public static long workedMinutes(TimeEntry e, Instant now, int rounding) {
+		return workedMinutes(e, now, rounding, 10, true);
+	}
+
+	public static long workedMinutes(TimeEntry e, Instant now, Rules r) {
+		return workedMinutes(e, now, r.roundingMinutes(), r.restMinutes(), r.restPaid());
+	}
+
+	private static long workedMinutes(TimeEntry e, Instant now, int rounding, int restMinutes, boolean restPaid) {
 		Instant in;
 		Instant out;
 		long breaks;
 		if (e.isOpen()) {
 			in = e.getClockIn();
 			out = now;
-			breaks = e.breakMinutesAt(now);
+			breaks = e.unpaidBreakMinutesAt(now, restMinutes, restPaid);
 		} else {
 			in = round(e.getClockIn(), rounding);
 			out = round(e.getClockOut(), rounding);
@@ -70,8 +98,14 @@ public final class TimeCalc {
 		return Math.max(0, gross - breaks);
 	}
 
-	public static long breakMinutes(TimeEntry e, Instant now) {
-		return e.isOpen() ? e.breakMinutesAt(now) : e.getBreakMinutes();
+	/** Unpaid break minutes of a shift (a running break included). */
+	public static long breakMinutes(TimeEntry e, Instant now, Rules r) {
+		return e.isOpen() ? e.unpaidBreakMinutesAt(now, r.restMinutes(), r.restPaid()) : e.getBreakMinutes();
+	}
+
+	/** Paid rest break minutes of a shift (a running paid rest break included). */
+	public static long paidBreakMinutes(TimeEntry e, Instant now, Rules r) {
+		return e.isOpen() ? e.paidBreakMinutesAt(now, r.restMinutes(), r.restPaid()) : e.getPaidBreakMinutes();
 	}
 
 	public static LocalDate workDate(TimeEntry e, ZoneId zone) {
@@ -119,13 +153,15 @@ public final class TimeCalc {
 
 		Map<LocalDate, Long> worked = new HashMap<>();
 		Map<LocalDate, Long> breaks = new HashMap<>();
+		Map<LocalDate, Long> paidBreaks = new HashMap<>();
 		for (TimeEntry e : entries) {
 			LocalDate day = workDate(e, r.zone());
 			if (day.isBefore(weekFrom) || day.isAfter(weekTo)) {
 				continue;
 			}
-			worked.merge(day, workedMinutes(e, now, r.roundingMinutes()), Long::sum);
-			breaks.merge(day, breakMinutes(e, now), Long::sum);
+			worked.merge(day, workedMinutes(e, now, r), Long::sum);
+			breaks.merge(day, breakMinutes(e, now, r), Long::sum);
+			paidBreaks.merge(day, paidBreakMinutes(e, now, r), Long::sum);
 		}
 
 		Map<LocalDate, DayTotals> out = new LinkedHashMap<>();
@@ -146,7 +182,8 @@ public final class TimeCalc {
 				}
 				weekRegular += regular;
 				if (!day.isBefore(from) && !day.isAfter(to)) {
-					out.put(day, new DayTotals(day, w, regular, dailyOt + weeklyOt, breaks.getOrDefault(day, 0L)));
+					out.put(day, new DayTotals(day, w, regular, dailyOt + weeklyOt, breaks.getOrDefault(day, 0L),
+							paidBreaks.getOrDefault(day, 0L)));
 				}
 			}
 		}

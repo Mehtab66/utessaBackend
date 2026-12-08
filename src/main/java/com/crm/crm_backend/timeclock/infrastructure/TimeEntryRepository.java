@@ -19,6 +19,9 @@ public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID> {
 
 	List<TimeEntry> findByOrganizationIdAndClockOutIsNull(UUID organizationId);
 
+	/** Open shifts in every practice (for automatic clock-out). */
+	List<TimeEntry> findByClockOutIsNull();
+
 	/** One person's entries that overlap [from, to): started before {@code to} and not finished by {@code from}. */
 	@Query("""
 			select e from TimeEntry e

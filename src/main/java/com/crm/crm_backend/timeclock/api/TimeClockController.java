@@ -22,7 +22,19 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.AdjustRequest;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.AlertsView;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.AuditView;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.BalanceView;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.BreakRequest;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.CopyWeekRequest;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.PersonRates;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.RateRequest;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.RateView;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.ScheduleView;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.ShiftRequest;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.ShiftView;
+import com.crm.crm_backend.timeclock.api.dto.TcDtos.TeamBalanceRow;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.DecisionRequest;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.EntryRequest;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.EntryView;
@@ -39,7 +51,11 @@ import com.crm.crm_backend.timeclock.api.dto.TcDtos.StatusView;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.SubmitRequest;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.TeamPeriodView;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.TimesheetView;
+import com.crm.crm_backend.timeclock.application.AlertService;
+import com.crm.crm_backend.timeclock.application.BalanceService;
 import com.crm.crm_backend.timeclock.application.ClockService;
+import com.crm.crm_backend.timeclock.application.PayRateService;
+import com.crm.crm_backend.timeclock.application.ScheduleService;
 import com.crm.crm_backend.timeclock.application.EntryService;
 import com.crm.crm_backend.timeclock.application.PayrollService;
 import com.crm.crm_backend.timeclock.application.PtoService;
@@ -57,9 +73,18 @@ public class TimeClockController {
 	private final PtoService pto;
 	private final PayrollService payroll;
 	private final TcSettingsService settings;
+	private final ScheduleService schedule;
+	private final BalanceService balances;
+	private final PayRateService rates;
+	private final AlertService alerts;
 
 	public TimeClockController(ClockService clock, EntryService entries, TimesheetService timesheets, PtoService pto,
-			PayrollService payroll, TcSettingsService settings) {
+			PayrollService payroll, TcSettingsService settings, ScheduleService schedule, BalanceService balances,
+			PayRateService rates, AlertService alerts) {
+		this.schedule = schedule;
+		this.balances = balances;
+		this.rates = rates;
+		this.alerts = alerts;
 		this.clock = clock;
 		this.entries = entries;
 		this.timesheets = timesheets;
@@ -82,12 +107,12 @@ public class TimeClockController {
 
 	@PostMapping("/clock-out")
 	public StatusView clockOut(@AuthenticationPrincipal UserPrincipal p, @RequestBody(required = false) PunchRequest body) {
-		return clock.clockOut(p, body == null ? null : body.note());
+		return clock.clockOut(p, body == null ? null : body.note(), body == null ? null : body.mealBreak());
 	}
 
 	@PostMapping("/break/start")
-	public StatusView startBreak(@AuthenticationPrincipal UserPrincipal p) {
-		return clock.startBreak(p);
+	public StatusView startBreak(@AuthenticationPrincipal UserPrincipal p, @RequestBody(required = false) BreakRequest body) {
+		return clock.startBreak(p, body == null ? null : body.type());
 	}
 
 	@PostMapping("/break/end")
@@ -202,6 +227,90 @@ public class TimeClockController {
 				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"payroll-" + v.from() + "-to-" + v.to() + ".csv\"")
 				.contentType(new MediaType("text", "csv"))
 				.body(csv);
+	}
+
+	/* ── Schedule ───────────────────────────────────────────────────── */
+
+	@GetMapping("/schedule")
+	public ScheduleView schedule(@AuthenticationPrincipal UserPrincipal p,
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+			@RequestParam(required = false) UUID userId) {
+		return schedule.view(p, from, to, userId);
+	}
+
+	@PostMapping("/schedule")
+	@ResponseStatus(HttpStatus.CREATED)
+	public ShiftView createShift(@AuthenticationPrincipal UserPrincipal p, @RequestBody ShiftRequest body) {
+		return schedule.create(p, body);
+	}
+
+	@PutMapping("/schedule/{id}")
+	public ShiftView updateShift(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id, @RequestBody ShiftRequest body) {
+		return schedule.update(p, id, body);
+	}
+
+	@DeleteMapping("/schedule/{id}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void deleteShift(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		schedule.delete(p, id);
+	}
+
+	@PostMapping("/schedule/copy-week")
+	public java.util.Map<String, Integer> copyWeek(@AuthenticationPrincipal UserPrincipal p, @RequestBody CopyWeekRequest body) {
+		return java.util.Map.of("copied", schedule.copyWeek(p, body));
+	}
+
+	/* ── Balances ───────────────────────────────────────────────────── */
+
+	@GetMapping("/balances")
+	public BalanceView balances(@AuthenticationPrincipal UserPrincipal p, @RequestParam(required = false) UUID userId) {
+		return balances.mine(p, userId);
+	}
+
+	@GetMapping("/team/balances")
+	public List<TeamBalanceRow> teamBalances(@AuthenticationPrincipal UserPrincipal p) {
+		return balances.team(p);
+	}
+
+	@PostMapping("/balances/adjust")
+	public BalanceView adjust(@AuthenticationPrincipal UserPrincipal p, @RequestBody AdjustRequest body) {
+		return balances.adjust(p, body);
+	}
+
+	/* ── Pay rates ──────────────────────────────────────────────────── */
+
+	@GetMapping("/pay-rates")
+	public List<PersonRates> payRates(@AuthenticationPrincipal UserPrincipal p) {
+		return rates.list(p);
+	}
+
+	@PostMapping("/pay-rates")
+	public RateView setPayRate(@AuthenticationPrincipal UserPrincipal p, @RequestBody RateRequest body) {
+		return rates.set(p, body);
+	}
+
+	@DeleteMapping("/pay-rates/{id}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void deletePayRate(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		rates.delete(p, id);
+	}
+
+	/* ── Alerts ─────────────────────────────────────────────────────── */
+
+	@GetMapping("/alerts")
+	public AlertsView alerts(@AuthenticationPrincipal UserPrincipal p) {
+		return alerts.list(p);
+	}
+
+	@PostMapping("/alerts/{id}/read")
+	public AlertsView readAlert(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		return alerts.markRead(p, id);
+	}
+
+	@PostMapping("/alerts/read-all")
+	public AlertsView readAllAlerts(@AuthenticationPrincipal UserPrincipal p) {
+		return alerts.markAllRead(p);
 	}
 
 	/* ── Settings & people ──────────────────────────────────────────── */

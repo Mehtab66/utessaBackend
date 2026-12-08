@@ -38,6 +38,8 @@ public class AuthService {
 
 	private static final Set<String> ALLOWED_SERVICES = Set.of("crm", "ops", "mkt", "tc");
 
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AuthService.class);
+
 	private final UserRepository userRepository;
 	private final OrganizationRepository organizationRepository;
 	private final MembershipRepository membershipRepository;
@@ -48,6 +50,7 @@ public class AuthService {
 	private final AppProperties appProperties;
 	private final RolePermissions rolePermissions;
 	private final PracticeRoles practiceRoles;
+	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements;
 
 	public AuthService(
 			UserRepository userRepository,
@@ -59,9 +62,11 @@ public class AuthService {
 			SlugService slugService,
 			AppProperties appProperties,
 			RolePermissions rolePermissions,
-			PracticeRoles practiceRoles
+			PracticeRoles practiceRoles,
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements
 	) {
 		this.practiceRoles = practiceRoles;
+		this.entitlements = entitlements;
 		this.userRepository = userRepository;
 		this.organizationRepository = organizationRepository;
 		this.membershipRepository = membershipRepository;
@@ -252,7 +257,8 @@ public class AuthService {
 				Set.of(),
 				Set.of(),
 				null,
-				null
+				null,
+				Set.of()
 		);
 	}
 
@@ -274,8 +280,22 @@ public class AuthService {
 				org.getEnabledServices(),
 				rolePermissions.effective(org.getId(), role, membership.getCustomRoleId()),
 				roleKey,
-				practiceRoles.label(org.getId(), roleKey)
+				practiceRoles.label(org.getId(), roleKey),
+				entitledModules(org)
 		);
+	}
+
+	/** What the plan allows; if billing can't answer, fall back to the modules the practice turned on. */
+	private Set<String> entitledModules(Organization org) {
+		try {
+			var service = entitlements.getIfAvailable();
+			if (service != null) {
+				return Set.copyOf(service.forOrganization(org.getId()).modules());
+			}
+		} catch (RuntimeException ex) {
+			log.warn("Could not read entitlements for organization {}: {}", org.getId(), ex.getMessage());
+		}
+		return org.getEnabledServices();
 	}
 
 	private String blankToNull(String value) {

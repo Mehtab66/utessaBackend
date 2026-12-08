@@ -60,7 +60,8 @@ public class EntryService {
 		}
 		Instant in = req.clockIn().truncatedTo(ChronoUnit.MINUTES);
 		Instant out = req.clockOut().truncatedTo(ChronoUnit.MINUTES);
-		int breaks = validate(in, out, req.breakMinutes());
+		int paidBreaks = req.paidBreakMinutes() == null ? 0 : req.paidBreakMinutes();
+		int breaks = validate(in, out, req.breakMinutes(), paidBreaks);
 		support.requireEditable(org, subject, in.atZone(zone).toLocalDate(), admin);
 		requireNoOverlap(org, subject, in, out, null);
 
@@ -70,13 +71,15 @@ public class EntryService {
 		e.setClockIn(in);
 		e.setClockOut(out);
 		e.setBreakMinutes(breaks);
+		e.setPaidBreakMinutes(paidBreaks);
+		e.setMealTaken(breaks > 0);
 		e.setNote(TcSupport.clean(req.note(), 1000));
 		e.setSource(TimeEntry.MANUAL);
 		e.setEdited(true);
 		e.setCreatedBy(p.userId());
 		e.setUpdatedBy(p.userId());
 		entries.saveAndFlush(e);
-		auditor.record(p, e, "CREATED", "Added shift " + span(in, out, zone) + breakText(breaks), reason);
+		auditor.record(p, e, "CREATED", "Added shift " + span(in, out, zone) + breakText(breaks, paidBreaks), reason);
 		return TcSupport.view(e, support.name(subject), s, Instant.now(), false);
 	}
 
@@ -96,13 +99,14 @@ public class EntryService {
 			out = req.clockOut() == null ? e.getClockOut() : req.clockOut().truncatedTo(ChronoUnit.MINUTES);
 		}
 		int breaks;
+		int paidBreaks = req.paidBreakMinutes() == null ? e.getPaidBreakMinutes() : Math.max(0, req.paidBreakMinutes());
 		if (out == null) {
 			if (in.isAfter(Instant.now())) {
 				throw ApiException.badRequest("The clock-in time can't be in the future.");
 			}
 			breaks = req.breakMinutes() == null ? e.getBreakMinutes() : Math.max(0, req.breakMinutes());
 		} else {
-			breaks = validate(in, out, req.breakMinutes() == null ? e.getBreakMinutes() : req.breakMinutes());
+			breaks = validate(in, out, req.breakMinutes() == null ? e.getBreakMinutes() : req.breakMinutes(), paidBreaks);
 		}
 		support.requireEditable(org, e.getUserId(), e.getClockIn().atZone(zone).toLocalDate(), admin);
 		support.requireEditable(org, e.getUserId(), in.atZone(zone).toLocalDate(), admin);
@@ -117,7 +121,10 @@ public class EntryService {
 					+ " → " + (out == null ? "open" : TIME.format(out.atZone(zone))));
 		}
 		if (breaks != e.getBreakMinutes()) {
-			changes.add("breaks " + e.getBreakMinutes() + " → " + breaks + " min");
+			changes.add("unpaid breaks " + e.getBreakMinutes() + " → " + breaks + " min");
+		}
+		if (paidBreaks != e.getPaidBreakMinutes()) {
+			changes.add("paid breaks " + e.getPaidBreakMinutes() + " → " + paidBreaks + " min");
 		}
 		String note = req.note() == null ? e.getNote() : TcSupport.clean(req.note(), 1000);
 		if (!Objects.equals(note, e.getNote())) {
@@ -126,12 +133,20 @@ public class EntryService {
 		if (changes.isEmpty()) {
 			return TcSupport.view(e, support.name(e.getUserId()), s, Instant.now(), false);
 		}
+		if (e.isAutoClosed() && !Objects.equals(out, e.getClockOut())) {
+			e.setAutoClosed(false); // a person fixed the automatic clock-out time
+		}
 		e.setClockIn(in);
 		e.setClockOut(out);
 		if (out != null) {
 			e.setBreakStartedAt(null);
+			e.setBreakType(null);
+		}
+		if (breaks > e.getBreakMinutes()) {
+			e.setMealTaken(true);
 		}
 		e.setBreakMinutes(breaks);
+		e.setPaidBreakMinutes(paidBreaks);
 		e.setNote(note);
 		e.setEdited(true);
 		e.setUpdatedBy(p.userId());
@@ -160,7 +175,7 @@ public class EntryService {
 	@Transactional(readOnly = true)
 	public List<AuditView> history(UserPrincipal p, UUID id) {
 		UUID org = support.org(p);
-		support.require(p);
+		support.requireUseOrAdmin(p);
 		List<AuditView> list = audits.findByOrganizationIdAndEntryIdOrderByCreatedAtAsc(org, id).stream()
 				.map(a -> {
 					if (!a.getSubjectUserId().equals(p.userId())) {
@@ -179,7 +194,7 @@ public class EntryService {
 
 	/** Returns true when acting as a manager. */
 	private boolean authorize(UserPrincipal p, UUID subject, UUID org) {
-		support.require(p);
+		support.requireUseOrAdmin(p);
 		if (!subject.equals(p.userId())) {
 			support.requireAdmin(p);
 			support.member(org, subject);
@@ -206,7 +221,7 @@ public class EntryService {
 		return r;
 	}
 
-	private static int validate(Instant in, Instant out, Integer breakMinutes) {
+	private static int validate(Instant in, Instant out, Integer breakMinutes, int paidBreaks) {
 		if (!out.isAfter(in)) {
 			throw ApiException.badRequest("Clock-out must be after clock-in.");
 		}
@@ -217,7 +232,7 @@ public class EntryService {
 			throw ApiException.badRequest("You can't add time in the future.");
 		}
 		int breaks = breakMinutes == null ? 0 : breakMinutes;
-		if (breaks < 0 || breaks >= Duration.between(in, out).toMinutes()) {
+		if (breaks < 0 || paidBreaks < 0 || breaks + paidBreaks >= Duration.between(in, out).toMinutes()) {
 			throw ApiException.badRequest("Breaks must be shorter than the shift.");
 		}
 		return breaks;
@@ -234,8 +249,12 @@ public class EntryService {
 		return TIME.format(in.atZone(zone)) + " – " + (out == null ? "open" : TIME.format(out.atZone(zone)));
 	}
 
-	private static String breakText(int breaks) {
-		return breaks > 0 ? " (" + breaks + " min break)" : "";
+	private static String breakText(int breaks, int paid) {
+		if (breaks == 0 && paid == 0) {
+			return "";
+		}
+		return " (" + (breaks > 0 ? breaks + " min unpaid break" : "") + (breaks > 0 && paid > 0 ? ", " : "")
+				+ (paid > 0 ? paid + " min paid break" : "") + ")";
 	}
 
 	static LocalDate day(Instant t, ZoneId zone) {
