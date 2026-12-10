@@ -48,6 +48,23 @@ public interface PmTaskRepository extends JpaRepository<PmTask, UUID> {
 	@Query("select distinct t.organizationId from PmTask t where t.completedAt is null and t.dueDate is not null")
 	List<UUID> organizationsWithOpenDueTasks();
 
+	List<PmTask> findByQueueId(UUID queueId);
+
+	@Query("select t from PmTask t where t.organizationId = :org and t.completedAt is null and t.queueId is not null")
+	List<PmTask> findOpenInQueues(@Param("org") UUID org);
+
+	@Query("select t from PmTask t where t.completedAt is null and t.slaDueAt is not null and t.slaBreachedAt is null")
+	List<PmTask> findOpenWithSla();
+
+	Optional<PmTask> findByOrganizationIdAndSourceKey(UUID organizationId, String sourceKey);
+
+	@Query("select t from PmTask t where t.recurrenceId = :recurrence and t.completedAt is null")
+	List<PmTask> findOpenByRecurrence(@Param("recurrence") UUID recurrence);
+
+	@Modifying(flushAutomatically = true, clearAutomatically = true)
+	@Query("update PmTask t set t.slaPolicyId = null, t.slaDueAt = null, t.slaBreachedAt = null, t.escalatedAt = null where t.slaPolicyId = :policy")
+	int clearSlaPolicy(@Param("policy") UUID policy);
+
 	@Query("select coalesce(max(t.position), -1) from PmTask t where t.projectId = :project and t.statusId = :status and t.parentId is null")
 	int maxPosition(@Param("project") UUID project, @Param("status") UUID status);
 
