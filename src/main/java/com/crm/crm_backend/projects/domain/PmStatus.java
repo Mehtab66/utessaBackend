@@ -1,17 +1,25 @@
 package com.crm.crm_backend.projects.domain;
 
+import java.util.UUID;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
 
-/** A task status (board column), shared by every project in the practice. */
+/**
+ * A task status (board column). When {@code projectId} is null it is a practice default;
+ * otherwise it belongs only to that project's board.
+ */
 @Getter
 @Setter
 @Entity
 @Table(name = "pm_statuses")
 public class PmStatus extends PmEntity {
+
+	@Column(name = "project_id")
+	private UUID projectId;
 
 	@Column(nullable = false)
 	private String name;
