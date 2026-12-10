@@ -19,6 +19,9 @@ public interface PmProjectRepository extends JpaRepository<PmProject, UUID> {
 
 	Optional<PmProject> findByIdAndOrganizationId(UUID id, UUID organizationId);
 
+	@Query("select distinct p.organizationId from PmProject p")
+	List<UUID> findDistinctOrganizationIds();
+
 	@Query(value = "select * from pm_projects where organization_id = :org and deleted_at is not null order by deleted_at desc",
 			nativeQuery = true)
 	List<PmProject> findTrashed(@Param("org") UUID org);
