@@ -14,8 +14,12 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.crm_backend.crm.domain.Appointment;
+import com.crm.crm_backend.crm.domain.AppointmentStatus;
+import com.crm.crm_backend.crm.infrastructure.AppointmentRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.timeclock.api.dto.ScheduleDtos.CoverageDay;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.CopyWeekRequest;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.Member;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.ScheduleView;
@@ -32,14 +36,26 @@ public class ScheduleService {
 	private static final Duration MAX_SHIFT = Duration.ofHours(24);
 	private static final int MAX_RANGE_DAYS = 62;
 
+	private static final java.util.Set<AppointmentStatus> BOOKED = java.util.EnumSet.of(AppointmentStatus.SCHEDULED,
+			AppointmentStatus.CONFIRMED, AppointmentStatus.CHECKED_IN, AppointmentStatus.COMPLETED);
+
 	private final ScheduleShiftRepository shifts;
 	private final TcSupport support;
 	private final AlertService alerts;
+	private final ShiftChecks checks;
+	private final OpenShiftService open;
+	private final AutoScheduleService auto;
+	private final AppointmentRepository appointments;
 
-	public ScheduleService(ScheduleShiftRepository shifts, TcSupport support, AlertService alerts) {
+	public ScheduleService(ScheduleShiftRepository shifts, TcSupport support, AlertService alerts, ShiftChecks checks, OpenShiftService open,
+			AutoScheduleService auto, AppointmentRepository appointments) {
 		this.shifts = shifts;
 		this.support = support;
 		this.alerts = alerts;
+		this.checks = checks;
+		this.open = open;
+		this.auto = auto;
+		this.appointments = appointments;
 	}
 
 	/* ── Reading ────────────────────────────────────────────────────── */
@@ -61,16 +77,68 @@ public class ScheduleService {
 			throw ApiException.badRequest("Choose a range of " + MAX_RANGE_DAYS + " days or less.");
 		}
 		UUID only = admin ? userId : p.userId();
-		Map<UUID, Member> members = support.members(org);
-		List<ScheduleShift> list = between(org, only, start, end, zone);
-		List<Member> people = admin ? List.copyOf(members.values())
+		Map<UUID, Member> members = support.allMembers(org);
+		List<ScheduleShift> list = admin ? all(org, only, start, end, zone) : between(org, only, start, end, zone);
+		List<Member> people = admin ? List.copyOf(support.members(org).values())
 				: members.values().stream().filter(m -> m.userId().equals(p.userId())).toList();
-		return new ScheduleView(start, end, zone.getId(), admin, people,
-				list.stream().map(sh -> view(sh, members, zone)).toList());
+		ShiftChecks.Context c = checks.load(org, start, end);
+		Map<UUID, UUID> offers = open.offers(org);
+		Instant now = Instant.now();
+		List<ShiftView> views = list.stream().map(sh -> {
+			List<String> problems = admin && sh.getEndsAt().isAfter(now)
+					? checks.problems(c, sh.getUserId(), sh.getStartsAt(), sh.getEndsAt(), sh.getId(), List.of())
+					: List.of();
+			return view(sh, members, zone, problems, offers.get(sh.getId()));
+		}).toList();
+		Map<UUID, Long> minutes = new java.util.HashMap<>();
+		if (admin) {
+			list.forEach(sh -> minutes.merge(sh.getUserId(), Duration.between(sh.getStartsAt(), sh.getEndsAt()).toMinutes(), Long::sum));
+		}
+		int drafts = admin ? (int) list.stream().filter(sh -> !sh.isPublished()).count() : 0;
+		return new ScheduleView(start, end, zone.getId(), admin, people, views,
+				open.openShifts(p, org, start, end, zone, members, c), open.trades(p, org, zone, members),
+				admin ? coverage(org, start, end, zone, list, members, s) : List.of(), minutes, TcSupport.rules(s).weeklyOtMinutes(),
+				admin ? auto.availabilityAll(org, members) : List.of(), drafts);
 	}
 
-	/** Shifts that start between {@code from} and {@code to} (whole days in the practice zone). */
+	/** Per day: appointments booked, people on shift, people needed by the practice's rule, and assigned people with no shift. */
+	private List<CoverageDay> coverage(UUID org, LocalDate start, LocalDate end, ZoneId zone, List<ScheduleShift> list,
+			Map<UUID, Member> members, TcSettings s) {
+		List<Appointment> appts = appointments.findByOrganizationIdAndStartsAtBetweenOrderByStartsAtAsc(org, TcSupport.startOf(start, zone),
+				TcSupport.startOf(end.plusDays(1), zone).minusSeconds(1)).stream()
+				.filter(a -> BOOKED.contains(a.getStatus()))
+				.toList();
+		Map<LocalDate, List<Appointment>> apptsByDay = appts.stream()
+				.collect(java.util.stream.Collectors.groupingBy(a -> a.getStartsAt().atZone(zone).toLocalDate()));
+		Map<LocalDate, java.util.Set<UUID>> onShift = new java.util.HashMap<>();
+		list.forEach(sh -> onShift.computeIfAbsent(sh.getStartsAt().atZone(zone).toLocalDate(), d -> new java.util.HashSet<>()).add(sh.getUserId()));
+		Integer per = s.getAppointmentsPerStaff();
+		List<CoverageDay> out = new ArrayList<>();
+		for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+			List<Appointment> day = apptsByDay.getOrDefault(d, List.of());
+			java.util.Set<UUID> working = onShift.getOrDefault(d, java.util.Set.of());
+			List<String> unscheduled = day.stream()
+					.map(Appointment::getAssignedUserId)
+					.filter(u -> u != null && members.containsKey(u) && !working.contains(u))
+					.distinct()
+					.map(u -> members.get(u).name())
+					.toList();
+			Integer needed = per == null || day.isEmpty() ? null : (int) Math.ceil(day.size() / (double) per);
+			out.add(new CoverageDay(d, day.size(), working.size(), needed, unscheduled));
+		}
+		return out;
+	}
+
+	/**
+	 * Published shifts that start between {@code from} and {@code to} (whole days in the practice zone). Drafts aren't
+	 * real yet: punches, timesheets and late alerts ignore them.
+	 */
 	public List<ScheduleShift> between(UUID org, UUID user, LocalDate from, LocalDate to, ZoneId zone) {
+		return all(org, user, from, to, zone).stream().filter(ScheduleShift::isPublished).toList();
+	}
+
+	/** Shifts including drafts (the manager's view). */
+	private List<ScheduleShift> all(UUID org, UUID user, LocalDate from, LocalDate to, ZoneId zone) {
 		Instant a = TcSupport.startOf(from, zone);
 		Instant b = TcSupport.startOf(to.plusDays(1), zone);
 		return user == null
@@ -84,8 +152,18 @@ public class ScheduleService {
 	}
 
 	public static ShiftView view(ScheduleShift sh, String name, ZoneId zone) {
+		return view(sh, name, zone, List.of(), null);
+	}
+
+	private static ShiftView view(ScheduleShift sh, Map<UUID, Member> members, ZoneId zone, List<String> problems, UUID offerId) {
+		Member m = members.get(sh.getUserId());
+		return view(sh, m == null ? "Former member" : m.name(), zone, problems, offerId);
+	}
+
+	private static ShiftView view(ScheduleShift sh, String name, ZoneId zone, List<String> problems, UUID offerId) {
 		return new ShiftView(sh.getId(), sh.getUserId(), name, sh.getStartsAt().atZone(zone).toLocalDate(), sh.getStartsAt(),
-				sh.getEndsAt(), Duration.between(sh.getStartsAt(), sh.getEndsAt()).toMinutes(), sh.getNote());
+				sh.getEndsAt(), Duration.between(sh.getStartsAt(), sh.getEndsAt()).toMinutes(), sh.getNote(), sh.getStatus(),
+				sh.getPatternId(), problems, offerId);
 	}
 
 	/* ── Changing ───────────────────────────────────────────────────── */
@@ -98,10 +176,12 @@ public class ScheduleService {
 			throw ApiException.badRequest("Choose who the shift is for.");
 		}
 		Member m = support.member(org, req.userId());
+		support.requireTracked(org, m.userId());
 		ScheduleShift sh = new ScheduleShift();
 		sh.setOrganizationId(org);
 		sh.setUserId(m.userId());
 		sh.setCreatedBy(p.userId());
+		sh.setStatus(Boolean.TRUE.equals(req.draft()) ? ScheduleShift.DRAFT : ScheduleShift.PUBLISHED);
 		apply(org, sh, req);
 		shifts.save(sh);
 		notifyChange(p, sh, "added");
@@ -117,7 +197,11 @@ public class ScheduleService {
 			sh.setUserId(support.member(org, req.userId()).userId());
 		}
 		apply(org, sh, req);
+		if (sh.getPatternId() != null) {
+			sh.setEdited(true);
+		}
 		shifts.save(sh);
+		open.shiftGone(org, sh.getId(), support.name(p.userId()));
 		notifyChange(p, sh, "changed");
 		return view(sh, support.name(sh.getUserId()), TcSupport.zone(support.settings(org)));
 	}
@@ -127,7 +211,35 @@ public class ScheduleService {
 		support.requireAdmin(p);
 		ScheduleShift sh = load(support.org(p), id);
 		notifyChange(p, sh, "removed");
+		open.shiftGone(sh.getOrganizationId(), sh.getId(), support.name(p.userId()));
 		shifts.delete(sh);
+	}
+
+	/**
+	 * Removes a person's scheduled shifts on days of approved time off, when the time off covers the
+	 * shift ({@code minutesPerDay} at least the shift's length, less half an hour). Returns how many.
+	 */
+	@Transactional
+	public int removeForTimeOff(UUID org, UUID user, LocalDate from, LocalDate to, long minutesPerDay) {
+		TcSettings s = support.settings(org);
+		ZoneId zone = TcSupport.zone(s);
+		Instant now = Instant.now();
+		int removed = 0;
+		for (ScheduleShift sh : between(org, user, from, to, zone)) {
+			LocalDate day = sh.getStartsAt().atZone(zone).toLocalDate();
+			long len = Duration.between(sh.getStartsAt(), sh.getEndsAt()).toMinutes();
+			if (day.isBefore(from) || day.isAfter(to) || minutesPerDay < len - 30) {
+				continue;
+			}
+			if (s.isOpenShiftOnTimeOff() && sh.getStartsAt().isAfter(now)) {
+				open.releaseForTimeOff(sh);
+			} else {
+				open.shiftGone(org, sh.getId(), OpenShiftService.SYSTEM);
+			}
+			shifts.delete(sh);
+			removed++;
+		}
+		return removed;
 	}
 
 	/** Copies every shift of one week to another week (skipping any that would overlap). Returns how many were copied. */
@@ -144,7 +256,7 @@ public class ScheduleService {
 		}
 		ZoneId zone = TcSupport.zone(support.settings(org));
 		int copied = 0;
-		for (ScheduleShift src : between(org, null, req.fromWeekStart(), req.fromWeekStart().plusDays(6), zone)) {
+		for (ScheduleShift src : all(org, null, req.fromWeekStart(), req.fromWeekStart().plusDays(6), zone)) {
 			// Move by calendar days in the practice zone, so 9:00 stays 9:00 across daylight saving.
 			ZonedDateTime s = src.getStartsAt().atZone(zone).plusDays(shiftDays);
 			ZonedDateTime e = src.getEndsAt().atZone(zone).plusDays(shiftDays);
@@ -157,6 +269,7 @@ public class ScheduleService {
 			sh.setStartsAt(s.toInstant());
 			sh.setEndsAt(e.toInstant());
 			sh.setNote(src.getNote());
+			sh.setStatus(src.getStatus());
 			sh.setCreatedBy(p.userId());
 			shifts.save(sh);
 			copied++;
@@ -194,7 +307,7 @@ public class ScheduleService {
 
 	/** Tells the person when a shift in the next two weeks is added, changed or removed. */
 	private void notifyChange(UserPrincipal p, ScheduleShift sh, String what) {
-		if (sh.getUserId().equals(p.userId()) || sh.getEndsAt().isBefore(Instant.now())
+		if (!sh.isPublished() || sh.getUserId().equals(p.userId()) || sh.getEndsAt().isBefore(Instant.now())
 				|| sh.getStartsAt().isAfter(Instant.now().plus(14, ChronoUnit.DAYS))) {
 			return;
 		}
@@ -207,6 +320,7 @@ public class ScheduleService {
 
 	/** Shifts for the late check: anything that started in [from, to) in any practice. */
 	public List<ScheduleShift> startedBetween(Instant from, Instant to) {
-		return new ArrayList<>(shifts.findByStartsAtGreaterThanEqualAndStartsAtLessThan(from, to));
+		return new ArrayList<>(shifts.findByStartsAtGreaterThanEqualAndStartsAtLessThan(from, to).stream()
+				.filter(ScheduleShift::isPublished).toList());
 	}
 }

@@ -2,7 +2,12 @@ package com.crm.crm_backend.timeclock.domain;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -48,4 +53,13 @@ public class Timesheet extends TcEntity {
 
 	@Column(columnDefinition = "TEXT")
 	private String note;
+
+	/** Submitted or approved by the system, not a person. */
+	@Column(name = "auto_decided", nullable = false)
+	private boolean autoDecided;
+
+	/** Why it could not be approved automatically. */
+	@JdbcTypeCode(SqlTypes.JSON)
+	@Column(columnDefinition = "jsonb", nullable = false)
+	private List<String> issues = new ArrayList<>();
 }

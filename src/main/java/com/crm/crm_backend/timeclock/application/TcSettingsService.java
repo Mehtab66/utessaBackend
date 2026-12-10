@@ -134,6 +134,9 @@ public class TcSettingsService {
 		if (req.sickCapHours() != null) {
 			s.setSickCapHours(hours(req.sickCapHours(), 2000, "The sick time cap"));
 		}
+		if (req.ownerTracksTime() != null) {
+			s.setOwnerTracksTime(req.ownerTracksTime());
+		}
 		if (req.emailAlerts() != null) {
 			s.setEmailAlerts(req.emailAlerts());
 		}
@@ -172,7 +175,8 @@ public class TcSettingsService {
 				support.isAdmin(p), current.start(), current.end(), s.getRestBreakMinutes(), s.isRestBreakPaid(),
 				s.getMealBreakMinutes(), s.getMealBreakAfterHours(), s.getAutoClockOutHours(), s.getOtMultiplier(),
 				s.getLateGraceMinutes(), s.getEarlyClockInMinutes(), s.isTrackBalances(), s.getPtoAccrualPerHours(),
-				s.getPtoCapHours(), s.getSickAccrualPerHours(), s.getSickCapHours(), s.isEmailAlerts());
+				s.getPtoCapHours(), s.getSickAccrualPerHours(), s.getSickCapHours(), s.isEmailAlerts(),
+				s.isOwnerTracksTime(), !"OWNER".equalsIgnoreCase(p.role()) || s.isOwnerTracksTime());
 	}
 
 	@Transactional(readOnly = true)

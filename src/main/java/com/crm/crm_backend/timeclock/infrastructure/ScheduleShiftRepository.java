@@ -23,6 +23,8 @@ public interface ScheduleShiftRepository extends JpaRepository<ScheduleShift, UU
 	List<ScheduleShift> findByOrganizationIdAndUserIdAndStartsAtGreaterThanEqualAndStartsAtLessThanOrderByStartsAtAsc(
 			UUID organizationId, UUID userId, Instant from, Instant to);
 
+	List<ScheduleShift> findByOrganizationIdAndPatternIdAndStartsAtGreaterThan(UUID organizationId, UUID patternId, Instant from);
+
 	/** Shifts in any practice that started in [from, to) (for the late check). */
 	List<ScheduleShift> findByStartsAtGreaterThanEqualAndStartsAtLessThan(Instant from, Instant to);
 

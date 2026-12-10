@@ -38,4 +38,8 @@ public interface TimeEntryRepository extends JpaRepository<TimeEntry, UUID> {
 	/** Everyone's entries that started in [from, to). */
 	List<TimeEntry> findByOrganizationIdAndClockInGreaterThanEqualAndClockInLessThanOrderByClockInAsc(
 			UUID organizationId, Instant from, Instant to);
+
+	/** Practices with any shift since {@code after}. */
+	@Query("select distinct e.organizationId from TimeEntry e where e.clockIn >= :after")
+	List<UUID> organizationsSince(@Param("after") Instant after);
 }

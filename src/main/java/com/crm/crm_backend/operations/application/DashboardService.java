@@ -37,6 +37,8 @@ public class DashboardService {
 	private final OrganizationRepository organizationRepository;
 	private final InventoryItemRepository inventoryItems;
 	private final InventoryRequestRepository inventoryRequests;
+	private final com.crm.crm_backend.projects.infrastructure.PmTaskRepository pmTasks;
+	private final com.crm.crm_backend.projects.application.PmSupport pmSupport;
 
 	public DashboardService(
 			PatientRepository leadRepository,
@@ -44,8 +46,12 @@ public class DashboardService {
 			VendorRepository vendorRepository,
 			OrganizationRepository organizationRepository,
 			InventoryItemRepository inventoryItems,
-			InventoryRequestRepository inventoryRequests
+			InventoryRequestRepository inventoryRequests,
+			com.crm.crm_backend.projects.infrastructure.PmTaskRepository pmTasks,
+			com.crm.crm_backend.projects.application.PmSupport pmSupport
 	) {
+		this.pmTasks = pmTasks;
+		this.pmSupport = pmSupport;
 		this.leadRepository = leadRepository;
 		this.staffRepository = staffRepository;
 		this.vendorRepository = vendorRepository;
@@ -127,6 +133,15 @@ public class DashboardService {
 		if (openRequests != null && openRequests > 0) {
 			attention.add(new AttentionItem(plural(openRequests, "supply request") + " waiting",
 					"Inventory", "amber", "ops"));
+		}
+		if (enabled.contains("pm") && RoleGuard.has(principal, "projects")) {
+			LocalDate pmToday = pmSupport.today(orgId);
+			long lateTasks = pmTasks.findAssigned(orgId, principal.userId()).stream()
+					.filter(t -> t.getCompletedAt() == null && t.getDueDate() != null && t.getDueDate().isBefore(pmToday))
+					.count();
+			if (lateTasks > 0) {
+				attention.add(0, new AttentionItem(plural(lateTasks, "project task") + " of yours overdue", "Projects", "red", "pm"));
+			}
 		}
 		if (attention.isEmpty()) {
 			attention.add(new AttentionItem("You're caught up", "No urgent items right now", "teal", null));

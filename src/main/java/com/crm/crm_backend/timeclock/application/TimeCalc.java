@@ -19,7 +19,8 @@ import com.crm.crm_backend.timeclock.domain.TimeEntry;
  *
  * <p>Rules: a shift counts on the day it started (in the practice's time zone). Rounding applies to
  * finished shifts only. Overtime: hours over the daily limit are overtime first; then, within each
- * workweek, regular hours past the weekly limit are overtime (the later hours of the week).
+ * workweek, regular hours past the weekly limit are overtime (the later hours of the week). With a
+ * daily double-time limit, hours past it are double time (not overtime).
  */
 public final class TimeCalc {
 
@@ -31,24 +32,37 @@ public final class TimeCalc {
 	 * length when {@code restPaid}; time past that (and every meal break) is unpaid.
 	 */
 	public record Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes,
-			int restMinutes, boolean restPaid) {
+			int restMinutes, boolean restPaid, Integer dailyDtMinutes) {
 
-		public Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes) {
-			this(zone, weekStart, dailyOtMinutes, weeklyOtMinutes, roundingMinutes, 10, true);
+		public Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes,
+				int restMinutes, boolean restPaid) {
+			this(zone, weekStart, dailyOtMinutes, weeklyOtMinutes, roundingMinutes, restMinutes, restPaid, null);
 		}
 
-		/** Same rules with no overtime (salaried / overtime-exempt people). */
+		public Rules(ZoneId zone, DayOfWeek weekStart, Integer dailyOtMinutes, Integer weeklyOtMinutes, int roundingMinutes) {
+			this(zone, weekStart, dailyOtMinutes, weeklyOtMinutes, roundingMinutes, 10, true, null);
+		}
+
+		/** Same rules with no overtime or double time (salaried / overtime-exempt people). */
 		public Rules withoutOvertime() {
-			return new Rules(zone, weekStart, null, null, roundingMinutes, restMinutes, restPaid);
+			return new Rules(zone, weekStart, null, null, roundingMinutes, restMinutes, restPaid, null);
 		}
 	}
 
-	/** breakMinutes = unpaid breaks (taken off pay); paidBreakMinutes = paid rest breaks (inside worked time). */
+	/**
+	 * breakMinutes = unpaid breaks (taken off pay); paidBreakMinutes = paid rest breaks (inside worked time).
+	 * worked = regular + overtime + doubleTime.
+	 */
 	public record DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes,
-			long paidBreakMinutes) {
+			long paidBreakMinutes, long doubleTimeMinutes) {
+
+		public DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes,
+				long paidBreakMinutes) {
+			this(date, workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, paidBreakMinutes, 0);
+		}
 
 		public DayTotals(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes) {
-			this(date, workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, 0);
+			this(date, workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, 0, 0);
 		}
 	}
 
@@ -170,8 +184,10 @@ public final class TimeCalc {
 			for (int i = 0; i < 7; i++) {
 				LocalDate day = week.plusDays(i);
 				long w = worked.getOrDefault(day, 0L);
-				long dailyOt = r.dailyOtMinutes() == null ? 0 : Math.max(0, w - r.dailyOtMinutes());
-				long regular = w - dailyOt;
+				long dt = r.dailyDtMinutes() == null ? 0 : Math.max(0, w - r.dailyDtMinutes());
+				long belowDt = w - dt;
+				long dailyOt = r.dailyOtMinutes() == null ? 0 : Math.max(0, belowDt - r.dailyOtMinutes());
+				long regular = belowDt - dailyOt;
 				long weeklyOt = 0;
 				if (r.weeklyOtMinutes() != null) {
 					long room = Math.max(0, r.weeklyOtMinutes() - weekRegular);
@@ -183,7 +199,7 @@ public final class TimeCalc {
 				weekRegular += regular;
 				if (!day.isBefore(from) && !day.isAfter(to)) {
 					out.put(day, new DayTotals(day, w, regular, dailyOt + weeklyOt, breaks.getOrDefault(day, 0L),
-							paidBreaks.getOrDefault(day, 0L)));
+							paidBreaks.getOrDefault(day, 0L), dt));
 				}
 			}
 		}

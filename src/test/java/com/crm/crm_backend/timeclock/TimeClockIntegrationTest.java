@@ -267,7 +267,16 @@ class TimeClockIntegrationTest extends BillingIntegrationTestBase {
 				.andExpect(jsonPath("$.periodAnchor").value(lastMonday.toString()));
 		send(owner, put("/api/v1/timeclock/settings"), "{\"allowManualEntries\":false}").andExpect(status().isOk());
 		send(staff, post("/api/v1/timeclock/entries"), shift(lastMonday, 9, 10, 0, "Forgot")).andExpect(status().isForbidden());
-		send(manager, get("/api/v1/timeclock/members"), null).andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(3)));
+		// Owners don't track their own time by default: left out of the team and can't clock in
+		send(manager, get("/api/v1/timeclock/members"), null).andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(2)));
 		send(staff, get("/api/v1/timeclock/members"), null).andExpect(status().isForbidden());
+		send(owner, get("/api/v1/auth/me"), null).andExpect(jsonPath("$.tracksOwnTime").value(false));
+		send(manager, get("/api/v1/auth/me"), null).andExpect(jsonPath("$.tracksOwnTime").value(true));
+		send(owner, post("/api/v1/timeclock/clock-in"), "{}").andExpect(status().isForbidden());
+		send(owner, put("/api/v1/timeclock/settings"), "{\"ownerTracksTime\":true}").andExpect(status().isOk())
+				.andExpect(jsonPath("$.tracksTime").value(true));
+		send(manager, get("/api/v1/timeclock/members"), null).andExpect(jsonPath("$", hasSize(3)));
+		send(owner, get("/api/v1/auth/me"), null).andExpect(jsonPath("$.tracksOwnTime").value(true));
+		send(owner, post("/api/v1/timeclock/clock-in"), "{}").andExpect(status().isOk());
 	}
 }

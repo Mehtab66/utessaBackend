@@ -4,15 +4,16 @@ import java.util.Arrays;
 import java.util.Optional;
 
 /**
- * The four paid modules. {@link #key()} matches the service keys already stored in
- * {@code organization_services} ("crm", "ops", "mkt", "tc"), so billing and the existing
+ * The five paid modules. {@link #key()} matches the service keys already stored in
+ * {@code organization_services} ("crm", "ops", "mkt", "tc", "pm"), so billing and the existing
  * module toggles speak the same language.
  */
 public enum BillingModule {
 	CRM("crm", "CRM"),
 	OPERATIONS("ops", "Operations"),
 	MARKETING("mkt", "Marketing"),
-	TIME_CLOCK("tc", "Time Clock");
+	TIME_CLOCK("tc", "Time Clock"),
+	PROJECTS("pm", "Projects");
 
 	private final String key;
 	private final String label;

@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** Request and response shapes for the Time Clock API. Durations are whole minutes. */
@@ -105,15 +106,27 @@ public final class TcDtos {
 			long ptoMinutes,
 			long paidMinutes,
 			long paidBreakMinutes,
-			long scheduledMinutes
+			long scheduledMinutes,
+			long doubleTimeMinutes      // hours past the daily double-time limit (not part of overtimeMinutes)
 	) {
-		public static final Totals ZERO = new Totals(0, 0, 0, 0, 0, 0, 0, 0);
+		public static final Totals ZERO = new Totals(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+		public Totals(long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes, long ptoMinutes,
+				long paidMinutes, long paidBreakMinutes, long scheduledMinutes) {
+			this(workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, ptoMinutes, paidMinutes, paidBreakMinutes,
+					scheduledMinutes, 0);
+		}
+
+		/** Worked time that is paid: regular + overtime + double time. */
+		public long workPaidMinutes() {
+			return regularMinutes + overtimeMinutes + doubleTimeMinutes;
+		}
 
 		public Totals plus(Totals o) {
 			return new Totals(workedMinutes + o.workedMinutes, regularMinutes + o.regularMinutes,
 					overtimeMinutes + o.overtimeMinutes, breakMinutes + o.breakMinutes,
 					ptoMinutes + o.ptoMinutes, paidMinutes + o.paidMinutes, paidBreakMinutes + o.paidBreakMinutes,
-					scheduledMinutes + o.scheduledMinutes);
+					scheduledMinutes + o.scheduledMinutes, doubleTimeMinutes + o.doubleTimeMinutes);
 		}
 	}
 
@@ -129,8 +142,15 @@ public final class TcDtos {
 			long paidBreakMinutes,
 			long scheduledMinutes,
 			List<ShiftView> scheduled,
-			boolean noShow
+			boolean noShow,
+			long doubleTimeMinutes
 	) {
+		public DayView(LocalDate date, long workedMinutes, long regularMinutes, long overtimeMinutes, long breakMinutes,
+				long ptoMinutes, List<String> timeOff, List<EntryView> entries, long paidBreakMinutes, long scheduledMinutes,
+				List<ShiftView> scheduled, boolean noShow) {
+			this(date, workedMinutes, regularMinutes, overtimeMinutes, breakMinutes, ptoMinutes, timeOff, entries,
+					paidBreakMinutes, scheduledMinutes, scheduled, noShow, 0);
+		}
 	}
 
 	public record TimesheetView(
@@ -153,7 +173,12 @@ public final class TcDtos {
 			boolean self,
 			LocalDate previousStart,
 			LocalDate nextStart,
-			Flags flags
+			Flags flags,
+			boolean autoDecided,
+			List<String> issues,
+			List<com.crm.crm_backend.timeclock.api.dto.PayrollDtos.FixView> fixes,
+			boolean periodClosed,
+			boolean canAskFix
 	) {
 	}
 
@@ -173,8 +198,15 @@ public final class TcDtos {
 			boolean hasOpenEntry,
 			int shifts,
 			Instant submittedAt,
-			Flags flags
+			Flags flags,
+			boolean autoDecided,
+			List<String> issues,
+			int pendingFixes
 	) {
+		public TeamPeriodRow(UUID userId, String name, String role, String roleName, String status, Totals totals,
+				boolean hasOpenEntry, int shifts, Instant submittedAt, Flags flags) {
+			this(userId, name, role, roleName, status, totals, hasOpenEntry, shifts, submittedAt, flags, false, List.of(), 0);
+		}
 	}
 
 	/** Things a manager should look at before approving. */
@@ -191,8 +223,14 @@ public final class TcDtos {
 			LocalDate periodEnd,
 			LocalDate previousStart,
 			LocalDate nextStart,
-			List<TeamPeriodRow> rows
+			List<TeamPeriodRow> rows,
+			com.crm.crm_backend.timeclock.api.dto.PayrollDtos.PeriodView closed,
+			List<com.crm.crm_backend.timeclock.api.dto.PayrollDtos.FixView> fixes
 	) {
+		public TeamPeriodView(LocalDate periodStart, LocalDate periodEnd, LocalDate previousStart, LocalDate nextStart,
+				List<TeamPeriodRow> rows) {
+			this(periodStart, periodEnd, previousStart, nextStart, rows, null, List.of());
+		}
 	}
 
 	/* ── Who's working ──────────────────────────────────────────────── */
@@ -241,23 +279,30 @@ public final class TcDtos {
 			boolean canCancel,
 			boolean canDecide,
 			String bank,                // PTO | SICK | null (not from a balance)
-			BigDecimal available        // hours left in that bank; null if not tracked
+			BigDecimal available,       // hours left in that bank; null if not tracked
+			String ruleNote             // why a pending request wasn't approved automatically (busy days), or null
 	) {
 	}
 
 	/* ── Balances ───────────────────────────────────────────────────── */
 
+	/**
+	 * One balance. {@code method}/{@code rate}: how it is earned under the person's policy (rate already
+	 * includes any years-of-service step). {@code accrualPerHours} is set only for "per hour worked".
+	 */
 	public record BankView(String bank, String label, BigDecimal earned, BigDecimal used, BigDecimal pending, BigDecimal available,
-			BigDecimal accrualPerHours, BigDecimal capHours) {
+			BigDecimal accrualPerHours, BigDecimal capHours, String method, BigDecimal rate, BigDecimal carryover, LocalDate usableFrom) {
 	}
 
 	public record LedgerView(UUID id, String bank, String kind, BigDecimal hours, String note, String createdByName, Instant createdAt) {
 	}
 
-	public record BalanceView(UUID userId, String userName, boolean tracked, List<BankView> banks, List<LedgerView> history) {
+	public record BalanceView(UUID userId, String userName, boolean tracked, List<BankView> banks, List<LedgerView> history,
+			String policyName, String policySource, LocalDate hireDate) {
 	}
 
-	public record TeamBalanceRow(UUID userId, String name, String roleName, BankView pto, BankView sick) {
+	public record TeamBalanceRow(UUID userId, String name, String roleName, BankView pto, BankView sick, UUID policyId, String policyName,
+			String policySource, LocalDate hireDate, String employmentType) {
 	}
 
 	public record AdjustRequest(UUID userId, String bank, BigDecimal hours, String note) {
@@ -276,17 +321,38 @@ public final class TcDtos {
 
 	/* ── Schedule ───────────────────────────────────────────────────── */
 
+	/**
+	 * A scheduled shift. {@code status} is DRAFT (managers only) or PUBLISHED; {@code problems} are the checks it fails
+	 * (overlap, time off, availability, rest, overtime, licenses), shown to managers; {@code offerId} is set while its
+	 * owner is offering it to someone else.
+	 */
 	public record ShiftView(UUID id, UUID userId, String userName, LocalDate date, Instant startsAt, Instant endsAt, long minutes,
-			String note) {
+			String note, String status, UUID patternId, List<String> problems, UUID offerId) {
+		public ShiftView(UUID id, UUID userId, String userName, LocalDate date, Instant startsAt, Instant endsAt, long minutes, String note) {
+			this(id, userId, userName, date, startsAt, endsAt, minutes, note, "PUBLISHED", null, List.of(), null);
+		}
 	}
 
-	public record ShiftRequest(UUID userId, Instant startsAt, Instant endsAt, String note) {
+	/** {@code draft} true = only managers see it until the week is published. */
+	public record ShiftRequest(UUID userId, Instant startsAt, Instant endsAt, String note, Boolean draft) {
+		public ShiftRequest(UUID userId, Instant startsAt, Instant endsAt, String note) {
+			this(userId, startsAt, endsAt, note, null);
+		}
 	}
 
 	public record CopyWeekRequest(LocalDate fromWeekStart, LocalDate toWeekStart) {
 	}
 
-	public record ScheduleView(LocalDate from, LocalDate to, String timezone, boolean canEdit, List<Member> people, List<ShiftView> shifts) {
+	/**
+	 * The schedule for a range. Managers also get drafts, coverage per day, weekly scheduled hours per person and
+	 * everyone's availability; staff get their own published shifts plus open shifts and offers they can take.
+	 */
+	public record ScheduleView(LocalDate from, LocalDate to, String timezone, boolean canEdit, List<Member> people, List<ShiftView> shifts,
+			List<ScheduleDtos.OpenShiftView> openShifts, List<ScheduleDtos.TradeView> trades, List<ScheduleDtos.CoverageDay> coverage,
+			Map<UUID, Long> weekMinutes, Integer weeklyOtMinutes, List<ScheduleDtos.AvailabilityView> availability, int drafts) {
+		public ScheduleView(LocalDate from, LocalDate to, String timezone, boolean canEdit, List<Member> people, List<ShiftView> shifts) {
+			this(from, to, timezone, canEdit, people, shifts, List.of(), List.of(), List.of(), Map.of(), null, List.of(), 0);
+		}
 	}
 
 	/* ── Alerts ─────────────────────────────────────────────────────── */
@@ -321,12 +387,18 @@ public final class TcDtos {
 			BigDecimal ptoPay,
 			BigDecimal grossPay,        // null when no rate is set
 			boolean missingRate,
-			Flags flags
+			Flags flags,
+			long holidayWorkedMinutes,  // minutes worked on company holidays
+			BigDecimal holidayPay,      // extra pay for working on a holiday (policy rate above 1x); null without a rate
+			long doubleTimeMinutes,
+			BigDecimal doubleTimePay,
+			String payrollId            // employee ID at the payroll provider
 	) {
 	}
 
 	public record PayrollView(LocalDate from, LocalDate to, boolean payPeriod, List<PayrollRow> rows, Totals totals,
-			BigDecimal grossPay, BigDecimal otMultiplier, int unapproved, int missingRates) {
+			BigDecimal grossPay, BigDecimal otMultiplier, int unapproved, int missingRates, BigDecimal dtMultiplier,
+			com.crm.crm_backend.timeclock.api.dto.PayrollDtos.PeriodView closed, String format) {
 	}
 
 	/* ── Settings ───────────────────────────────────────────────────── */
@@ -357,7 +429,10 @@ public final class TcDtos {
 			BigDecimal ptoCapHours,
 			BigDecimal sickAccrualPerHours,
 			BigDecimal sickCapHours,
-			boolean emailAlerts
+			boolean emailAlerts,
+			boolean ownerTracksTime,
+			/** The signed-in person clocks in (false for an owner when owners don't track time). */
+			boolean tracksTime
 	) {
 	}
 
@@ -383,7 +458,8 @@ public final class TcDtos {
 			BigDecimal ptoCapHours,
 			BigDecimal sickAccrualPerHours,
 			BigDecimal sickCapHours,
-			Boolean emailAlerts
+			Boolean emailAlerts,
+			Boolean ownerTracksTime
 	) {
 	}
 }

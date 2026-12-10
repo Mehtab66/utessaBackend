@@ -38,7 +38,7 @@ public record StripeProperties(
 		gracePeriodDays = gracePeriodDays < 0 ? 7 : gracePeriodDays;
 		connectTimeoutMs = connectTimeoutMs <= 0 ? 10_000 : connectTimeoutMs;
 		readTimeoutMs = readTimeoutMs <= 0 ? 30_000 : readTimeoutMs;
-		prices = prices == null ? new Prices(null, null, null, null, null) : prices;
+		prices = prices == null ? new Prices(null, null, null, null, null, null) : prices;
 	}
 
 	/** True when a secret key is present, i.e. Stripe calls can be made. */
@@ -55,6 +55,8 @@ public record StripeProperties(
 			IntervalPrices ops,
 			IntervalPrices mkt,
 			IntervalPrices tc,
+			/** Projects; may be left empty until its Stripe product exists (then it is not for sale). */
+			IntervalPrices pm,
 			/** Team-member seat price (per member). */
 			IntervalPrices seat
 	) {
@@ -64,6 +66,7 @@ public record StripeProperties(
 				case OPERATIONS -> ops;
 				case MARKETING -> mkt;
 				case TIME_CLOCK -> tc;
+				case PROJECTS -> pm;
 			};
 		}
 	}

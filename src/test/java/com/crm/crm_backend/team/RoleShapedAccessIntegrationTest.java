@@ -82,7 +82,7 @@ class RoleShapedAccessIntegrationTest extends BillingIntegrationTestBase {
 	void meListsTheModulesThePlanAllows() throws Exception {
 		JsonNode me = getJson(owner, "/api/v1/auth/me");
 		// A practice on its free trial may use every module it turned on.
-		assertThat(texts(me.get("entitledModules"))).containsExactlyInAnyOrder("crm", "ops", "mkt", "tc");
+		assertThat(texts(me.get("entitledModules"))).containsExactlyInAnyOrder("crm", "ops", "mkt", "tc", "pm");
 	}
 
 	@Test

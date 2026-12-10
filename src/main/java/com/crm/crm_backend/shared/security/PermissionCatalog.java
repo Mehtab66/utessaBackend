@@ -51,12 +51,17 @@ public final class PermissionCatalog {
 			new Group("tc", "Time clock", List.of(
 					new Permission("timeclock", "Clock in and out, own timesheet and time off", null),
 					new Permission("tcadmin", "Approve timesheets, team board and payroll", null))),
+			new Group("pm", "Projects", List.of(
+					new Permission("projects", "Projects and tasks", "See every project, add and work on tasks"),
+					new Permission("pmadmin", "Create and delete projects, statuses and templates", null))),
 			new Group("mkt", "Marketing", List.of(
-					new Permission("leads", "Provider leads", null),
-					new Permission("cms", "CMS provider search", null),
-					new Permission("email", "Email campaigns", null),
+					new Permission("email", "Campaigns, audiences, consent and automations", "Email and text campaigns to patients and leads"),
+					new Permission("reviews", "Review requests", "Ask patients for reviews and follow up on low ratings"),
+					new Permission("leads", "Provider outreach", null),
+					new Permission("cms", "NPI provider search", null),
 					new Permission("social", "Social posts", null),
-					new Permission("agents", "AI agents", null))),
+					new Permission("agents", "AI agents", null),
+					new Permission("mktadmin", "Marketing settings, opt-out overrides and audit trail", null))),
 			new Group(null, "Admin rights", List.of(
 					new Permission("crmadmin", "CRM settings, targets, integrations and deletes", null))));
 
@@ -79,7 +84,7 @@ public final class PermissionCatalog {
 			"OWNER", "ADMIN", "MANAGER", "FRONT", "CLINICAL", "PROVIDER", "BILLING", "OUTREACH", "HR", "MEMBER");
 
 	private static final Set<String> OPS_ALL = Set.of("creds", "staff", "vendors", "docvault", "resources", "training", "inventory");
-	private static final Set<String> MKT_ALL = Set.of("leads", "cms", "email", "social", "agents");
+	private static final Set<String> MKT_ALL = Set.of("leads", "cms", "email", "reviews", "social", "agents");
 
 	/** Built-in defaults: the editable part of each role, as Utessa shipped it. */
 	private static final Map<String, Set<String>> DEFAULTS = new LinkedHashMap<>();
@@ -87,14 +92,14 @@ public final class PermissionCatalog {
 	static {
 		DEFAULTS.put("OWNER", EDITABLE);
 		DEFAULTS.put("ADMIN", EDITABLE);
-		DEFAULTS.put("MANAGER", union(CRM_PAGES, OPS_ALL, MKT_ALL, Set.of("timeclock", "tcadmin", "crmadmin")));
-		DEFAULTS.put("FRONT", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock")));
-		DEFAULTS.put("CLINICAL", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock")));
-		DEFAULTS.put("PROVIDER", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock")));
-		DEFAULTS.put("BILLING", Set.of("resources", "training", "inventory", "timeclock"));
-		DEFAULTS.put("OUTREACH", union(MKT_ALL, Set.of("resources", "training", "inventory", "timeclock")));
-		DEFAULTS.put("HR", Set.of("creds", "staff", "docvault", "resources", "training", "inventory", "timeclock", "tcadmin"));
-		DEFAULTS.put("MEMBER", Set.of("resources", "training", "inventory", "timeclock"));
+		DEFAULTS.put("MANAGER", union(CRM_PAGES, OPS_ALL, MKT_ALL, Set.of("timeclock", "tcadmin", "crmadmin", "mktadmin", "projects", "pmadmin")));
+		DEFAULTS.put("FRONT", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "reviews", "projects")));
+		DEFAULTS.put("CLINICAL", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "projects")));
+		DEFAULTS.put("PROVIDER", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "projects")));
+		DEFAULTS.put("BILLING", Set.of("resources", "training", "inventory", "timeclock", "projects"));
+		DEFAULTS.put("OUTREACH", union(MKT_ALL, Set.of("resources", "training", "inventory", "timeclock", "projects")));
+		DEFAULTS.put("HR", Set.of("creds", "staff", "docvault", "resources", "training", "inventory", "timeclock", "tcadmin", "projects"));
+		DEFAULTS.put("MEMBER", Set.of("resources", "training", "inventory", "timeclock", "projects"));
 	}
 
 	@SafeVarargs

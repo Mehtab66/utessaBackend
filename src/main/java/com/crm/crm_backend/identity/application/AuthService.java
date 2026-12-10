@@ -36,7 +36,7 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 @Service
 public class AuthService {
 
-	private static final Set<String> ALLOWED_SERVICES = Set.of("crm", "ops", "mkt", "tc");
+	private static final Set<String> ALLOWED_SERVICES = Set.of("crm", "ops", "mkt", "tc", "pm");
 
 	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AuthService.class);
 
@@ -51,6 +51,7 @@ public class AuthService {
 	private final RolePermissions rolePermissions;
 	private final PracticeRoles practiceRoles;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements;
+	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime;
 
 	public AuthService(
 			UserRepository userRepository,
@@ -63,10 +64,12 @@ public class AuthService {
 			AppProperties appProperties,
 			RolePermissions rolePermissions,
 			PracticeRoles practiceRoles,
-			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements,
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime
 	) {
 		this.practiceRoles = practiceRoles;
 		this.entitlements = entitlements;
+		this.ownTime = ownTime;
 		this.userRepository = userRepository;
 		this.organizationRepository = organizationRepository;
 		this.membershipRepository = membershipRepository;
@@ -104,7 +107,7 @@ public class AuthService {
 		org.setTermsAccepted(request.termsAccepted());
 		org.setNewsOptIn(request.newsOptIn());
 		org.setOnboardingDone(false);
-		org.setEnabledServices(new HashSet<>(Set.of("crm", "ops", "mkt", "tc")));
+		org.setEnabledServices(new HashSet<>(Set.of("crm", "ops", "mkt", "tc", "pm")));
 		organizationRepository.save(org);
 
 		Membership membership = new Membership();
@@ -258,7 +261,8 @@ public class AuthService {
 				Set.of(),
 				null,
 				null,
-				Set.of()
+				Set.of(),
+				true
 		);
 	}
 
@@ -281,8 +285,18 @@ public class AuthService {
 				rolePermissions.effective(org.getId(), role, membership.getCustomRoleId()),
 				roleKey,
 				practiceRoles.label(org.getId(), roleKey),
-				entitledModules(org)
+				entitledModules(org),
+				tracksOwnTime(org, role)
 		);
+	}
+
+	private boolean tracksOwnTime(Organization org, String role) {
+		try {
+			var t = ownTime.getIfAvailable();
+			return t == null || t.tracksOwnTime(org.getId(), role);
+		} catch (RuntimeException ex) {
+			return true;
+		}
 	}
 
 	/** What the plan allows; if billing can't answer, fall back to the modules the practice turned on. */

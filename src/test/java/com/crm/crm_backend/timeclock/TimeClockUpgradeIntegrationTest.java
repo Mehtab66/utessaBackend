@@ -285,7 +285,7 @@ class TimeClockUpgradeIntegrationTest extends BillingIntegrationTestBase {
 		send(manager, get("/api/v1/timeclock/payroll.csv" + range), null)
 				.andExpect(status().isOk())
 				.andExpect(content().string(containsString("Gross pay")))
-				.andExpect(content().string(containsString("930.00,225.00,120.00,1275.00")))
+				.andExpect(content().string(containsString("930.00,225.00,120.00,0.00,0.00,1275.00")))
 				.andExpect(content().string(containsString("\"No pay rate\"")));
 	}
 

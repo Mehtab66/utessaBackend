@@ -22,7 +22,7 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 @RequestMapping("/api/v1/org")
 public class OrganizationController {
 
-	private static final Set<String> ALLOWED_SERVICES = Set.of("crm", "ops", "mkt", "tc");
+	private static final Set<String> ALLOWED_SERVICES = Set.of("crm", "ops", "mkt", "tc", "pm");
 
 	private final OrganizationRepository organizationRepository;
 

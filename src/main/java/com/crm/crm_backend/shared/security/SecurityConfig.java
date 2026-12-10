@@ -53,6 +53,8 @@ public class SecurityConfig {
 						// Invite links: preview and accept happen before the person has an account
 						.requestMatchers(HttpMethod.GET, "/api/v1/invites/*").permitAll()
 						.requestMatchers(HttpMethod.POST, "/api/v1/invites/*/accept").permitAll()
+						// Marketing unsubscribe / preferences and review pages: the secret link token is the key
+						.requestMatchers("/api/v1/public/mkt/**").permitAll()
 						.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 						.anyRequest().authenticated()
 				)

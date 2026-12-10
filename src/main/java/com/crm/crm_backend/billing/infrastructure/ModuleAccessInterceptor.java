@@ -31,7 +31,8 @@ public class ModuleAccessInterceptor implements HandlerInterceptor {
 			Map.entry("/api/v1/providers", BillingModule.OPERATIONS),
 			Map.entry("/api/v1/operations", BillingModule.OPERATIONS),
 			Map.entry("/api/v1/marketing", BillingModule.MARKETING),
-			Map.entry("/api/v1/timeclock", BillingModule.TIME_CLOCK));
+			Map.entry("/api/v1/timeclock", BillingModule.TIME_CLOCK),
+			Map.entry("/api/v1/projects", BillingModule.PROJECTS));
 
 	private final EntitlementService entitlements;
 

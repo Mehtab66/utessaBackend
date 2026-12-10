@@ -24,6 +24,8 @@ public record MeResponse(
 		/** The role's name as the practice shows it. */
 		String roleName,
 		/** Modules the practice's plan or trial allows right now (crm, ops, mkt, tc). */
-		Set<String> entitledModules
+		Set<String> entitledModules,
+		/** False for an owner when the practice doesn't track the owner's time: hide "My time" pages. */
+		boolean tracksOwnTime
 ) {
 }

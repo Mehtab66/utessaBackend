@@ -17,6 +17,7 @@ import com.crm.crm_backend.timeclock.api.dto.TcDtos.Member;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.PtoBody;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.PtoView;
 import com.crm.crm_backend.timeclock.domain.PtoRequest;
+import com.crm.crm_backend.timeclock.domain.TcSettings;
 import com.crm.crm_backend.timeclock.infrastructure.PtoRequestRepository;
 
 /** Time off requests: staff ask, managers approve or deny, approved hours flow into timesheets and payroll. */
@@ -29,8 +30,15 @@ public class PtoService {
 	private final TcSupport support;
 	private final BalanceService balances;
 	private final AlertService alerts;
+	private final TimeOffService rules;
+	private final PolicyResolver policies;
+	private final ScheduleService schedule;
 
-	public PtoService(PtoRequestRepository repo, TcSupport support, BalanceService balances, AlertService alerts) {
+	public PtoService(PtoRequestRepository repo, TcSupport support, BalanceService balances, AlertService alerts, TimeOffService rules,
+			PolicyResolver policies, ScheduleService schedule) {
+		this.rules = rules;
+		this.policies = policies;
+		this.schedule = schedule;
 		this.repo = repo;
 		this.support = support;
 		this.balances = balances;
@@ -46,7 +54,7 @@ public class PtoService {
 		if (team) {
 			support.requireAdmin(p);
 		}
-		Map<UUID, Member> members = support.members(org);
+		Map<UUID, Member> members = support.allMembers(org);
 		List<PtoRequest> list = team
 				? repo.findByOrganizationIdOrderByStartDateDesc(org)
 				: repo.findByOrganizationIdAndUserIdOrderByStartDateDesc(org, p.userId());
@@ -55,7 +63,7 @@ public class PtoService {
 
 	@Transactional
 	public PtoView create(UserPrincipal p, PtoBody body) {
-		support.require(p);
+		support.requireTracksTime(p);
 		UUID org = support.org(p);
 		String type = body.type() == null ? null : body.type().trim().toUpperCase();
 		if (type == null || !TcSupport.PTO_TYPES.contains(type)) {
@@ -83,6 +91,18 @@ public class PtoService {
 		if (clash) {
 			throw ApiException.conflict("You already have time off requested for some of those days.");
 		}
+		TcSettings settings = support.settings(org);
+		LocalDate today = LocalDate.now(TcSupport.zone(settings));
+		rules.requireAllowed(org, type, body.startDate(), body.endDate(), today);
+		String bank = BalanceService.bankOf(type);
+		if (bank != null) {
+			PolicyResolver.Resolved pol = policies.resolve(org, p.userId());
+			LocalDate usable = pol.usableFrom(bank);
+			if (usable != null && body.startDate().isBefore(usable)) {
+				throw ApiException.conflict("You can use " + BalanceService.label(bank).toLowerCase() + " from " + usable + " ("
+						+ pol.policy().waitingDays(bank) + " days after your start date).");
+			}
+		}
 		balances.requireAvailable(org, p.userId(), type, body.hours(), true, null, true);
 		PtoRequest r = new PtoRequest();
 		r.setOrganizationId(org);
@@ -95,10 +115,32 @@ public class PtoService {
 		r.setStatus(PtoRequest.PENDING);
 		repo.save(r);
 		String name = support.name(p.userId());
+		String what = TcSupport.label(type) + ", " + r.getStartDate() + " to " + r.getEndDate() + " ("
+				+ r.getHours().stripTrailingZeros().toPlainString() + " hours)";
+		if (settings.isAutoApprovePto()) {
+			List<String> busy = rules.busyDays(org, p.userId(), r.getStartDate(), r.getEndDate(), r.getId());
+			if (busy.isEmpty()) {
+				// Passed every rule: approved with no one having to look at it
+				r.setStatus(PtoRequest.APPROVED);
+				r.setDecidedByName(BalanceService.SYSTEM);
+				r.setDecidedAt(Instant.now());
+				r.setDecisionNote("Approved automatically: it met every time off rule.");
+				repo.save(r);
+				int removed = clearShifts(r);
+				alerts.notify(org, p.userId(), new AlertService.Alert("PTO_APPROVED", "Your time off was approved",
+						what + ". It met every time off rule, so it was approved automatically." + shiftsText(removed, org),
+						"/app/timeclock/time-off"));
+				alerts.notifyManagers(org, p.userId(), new AlertService.Alert("PTO_AUTO_APPROVED",
+						name + "'s time off was approved automatically", what + "." + shiftsText(removed, org), "/app/timeclock/time-off"));
+				return view(p, r, support.allMembers(org));
+			}
+			alerts.notifyManagers(org, p.userId(), new AlertService.Alert("PTO_REQUESTED", name + " asked for time off",
+					what + ". Needs your decision: " + String.join("; ", busy) + ".", "/app/timeclock/time-off"));
+			return view(p, r, support.allMembers(org));
+		}
 		alerts.notifyManagers(org, p.userId(), new AlertService.Alert("PTO_REQUESTED",
-				name + " asked for time off", TcSupport.label(type) + ", " + r.getStartDate() + " to " + r.getEndDate() + " ("
-						+ r.getHours().stripTrailingZeros().toPlainString() + " hours).", "/app/timeclock/time-off"));
-		return view(p, r, support.members(org));
+				name + " asked for time off", what + ".", "/app/timeclock/time-off"));
+		return view(p, r, support.allMembers(org));
 	}
 
 	@Transactional
@@ -118,14 +160,16 @@ public class PtoService {
 		r.setDecidedAt(Instant.now());
 		r.setDecisionNote(TcSupport.clean(note, 1000));
 		repo.save(r);
+		int removed = approve ? clearShifts(r) : 0;
 		if (!r.getUserId().equals(p.userId())) {
 			alerts.notify(org, r.getUserId(), new AlertService.Alert(approve ? "PTO_APPROVED" : "PTO_DENIED",
 					"Your time off was " + (approve ? "approved" : "denied"),
 					TcSupport.label(r.getPtoType()) + ", " + r.getStartDate() + " to " + r.getEndDate()
-							+ (r.getDecisionNote() == null ? "." : ". " + support.name(p.userId()) + ": " + r.getDecisionNote()),
+							+ (r.getDecisionNote() == null ? "." : ". " + support.name(p.userId()) + ": " + r.getDecisionNote())
+							+ shiftsText(removed, org),
 					"/app/timeclock/time-off"));
 		}
-		return view(p, r, support.members(org));
+		return view(p, r, support.allMembers(org));
 	}
 
 	@Transactional
@@ -150,7 +194,27 @@ public class PtoService {
 					support.name(p.userId()) + " cancelled approved time off", TcSupport.label(r.getPtoType()) + ", "
 							+ r.getStartDate() + " to " + r.getEndDate() + ".", "/app/timeclock/time-off"));
 		}
-		return view(p, r, support.members(org));
+		return view(p, r, support.allMembers(org));
+	}
+
+	/** Approved time off clears the person's scheduled shifts on those days (when the practice wants that). */
+	private int clearShifts(PtoRequest r) {
+		if (!support.settings(r.getOrganizationId()).isRemoveShiftsOnTimeOff()) {
+			return 0;
+		}
+		long days = ChronoUnit.DAYS.between(r.getStartDate(), r.getEndDate()) + 1;
+		long perDay = r.getHours().multiply(BigDecimal.valueOf(60)).divide(BigDecimal.valueOf(days), 0, java.math.RoundingMode.HALF_UP)
+				.longValue();
+		return schedule.removeForTimeOff(r.getOrganizationId(), r.getUserId(), r.getStartDate(), r.getEndDate(), perDay);
+	}
+
+	private String shiftsText(int removed, UUID org) {
+		if (removed == 0) {
+			return "";
+		}
+		String n = removed + (removed == 1 ? " scheduled shift was" : " scheduled shifts were");
+		return support.settings(org).isOpenShiftOnTimeOff() ? " " + n + " posted as open shifts for the team to pick up."
+				: " " + n + " removed.";
 	}
 
 	private boolean canCancel(UserPrincipal p, PtoRequest r) {
@@ -177,8 +241,13 @@ public class PtoService {
 		String bank = BalanceService.bankOf(r.getPtoType());
 		BigDecimal available = bank != null && canDecide && support.settings(r.getOrganizationId()).isTrackBalances()
 				? balances.available(r.getOrganizationId(), r.getUserId(), bank) : null;
+		String ruleNote = null;
+		if (canDecide) {
+			List<String> busy = rules.busyDays(r.getOrganizationId(), r.getUserId(), r.getStartDate(), r.getEndDate(), r.getId());
+			ruleNote = busy.isEmpty() ? null : String.join("; ", busy);
+		}
 		return new PtoView(r.getId(), r.getUserId(), m == null ? support.name(r.getUserId()) : m.name(), r.getPtoType(),
 				r.getStartDate(), r.getEndDate(), r.getHours(), r.getReason(), r.getStatus(), r.getDecidedByName(),
-				r.getDecidedAt(), r.getDecisionNote(), r.getCreatedAt(), canCancel(p, r), canDecide, bank, available);
+				r.getDecidedAt(), r.getDecisionNote(), r.getCreatedAt(), canCancel(p, r), canDecide, bank, available, ruleNote);
 	}
 }

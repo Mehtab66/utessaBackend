@@ -1,0 +1,124 @@
+package com.crm.crm_backend.projects.application;
+
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.crm.crm_backend.billing.domain.BillingModule;
+import com.crm.crm_backend.projects.domain.PmProject;
+import com.crm.crm_backend.projects.domain.PmSettings;
+import com.crm.crm_backend.projects.domain.PmTask;
+import com.crm.crm_backend.projects.infrastructure.PmProjectRepository;
+import com.crm.crm_backend.projects.infrastructure.PmTaskRepository;
+
+/**
+ * Reminders for every practice that uses Projects: "due soon" and "overdue" alerts to the person each
+ * open task is given to. Each alert is sent once per task and due date, so moving the date sends a new one.
+ */
+@Configuration
+@EnableScheduling
+public class ProjectJobs {
+
+	private static final Logger log = LoggerFactory.getLogger(ProjectJobs.class);
+	private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US);
+
+	private final PmTaskRepository tasks;
+	private final PmProjectRepository projects;
+	private final PmSupport support;
+	private final PmAlertService alerts;
+	private final TaskService taskService;
+	private final TrashService trash;
+	private final TransactionTemplate tx;
+	private final AtomicBoolean running = new AtomicBoolean(false);
+
+	public ProjectJobs(PmTaskRepository tasks, PmProjectRepository projects, PmSupport support, PmAlertService alerts,
+			TaskService taskService, TrashService trash, TransactionTemplate tx) {
+		this.tasks = tasks;
+		this.projects = projects;
+		this.support = support;
+		this.alerts = alerts;
+		this.taskService = taskService;
+		this.trash = trash;
+		this.tx = tx;
+	}
+
+	/** Every night: removes projects and tasks that have been in the trash for 30 days. */
+	@Scheduled(cron = "${projects.trash-cron:0 30 3 * * *}")
+	public void emptyOldTrash() {
+		try {
+			int n = trash.purgeExpired();
+			if (n > 0) {
+				log.info("Projects trash: removed {} items older than {} days", n, TrashService.KEEP_DAYS);
+			}
+		} catch (RuntimeException ex) {
+			log.warn("Projects trash clean-up failed: {}", ex.getMessage());
+		}
+	}
+
+	@Scheduled(initialDelayString = "60000", fixedDelayString = "${projects.jobs-interval-ms:900000}")
+	public void run() {
+		if (!running.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			for (UUID org : tasks.organizationsWithOpenDueTasks()) {
+				try {
+					tx.executeWithoutResult(s -> remind(org));
+				} catch (RuntimeException ex) {
+					log.warn("Projects reminders failed for practice {}: {}", org, ex.getMessage());
+				}
+			}
+		} finally {
+			running.set(false);
+		}
+	}
+
+	/** Sends the due-soon and overdue alerts for one practice. Returns how many tasks were looked at. */
+	public int remind(UUID org) {
+		PmSettings settings = support.settings(org);
+		if (!settings.isReminders() || !support.moduleOn(org, BillingModule.PROJECTS)) {
+			return 0;
+		}
+		LocalDate today = support.today(org);
+		List<PmTask> due = tasks.findOpenDueBy(org, today.plusDays(settings.getDueSoonDays()));
+		if (due.isEmpty()) {
+			return 0;
+		}
+		Map<UUID, PmProject> byId = projects.findAllById(due.stream().map(PmTask::getProjectId).distinct().toList()).stream()
+				.collect(Collectors.toMap(PmProject::getId, Function.identity()));
+		Map<UUID, List<UUID>> assignees = taskService.assigneesOf(due.stream().map(PmTask::getId).toList());
+		for (PmTask t : due) {
+			PmProject pr = byId.get(t.getProjectId());
+			List<UUID> to = assignees.getOrDefault(t.getId(), List.of());
+			if (pr == null || pr.isArchived() || to.isEmpty()) {
+				continue;
+			}
+			String where = " in " + pr.getName();
+			if (t.getDueDate().isBefore(today)) {
+				alerts.notify(org, to, null, new PmAlertService.Alert("OVERDUE",
+						"Overdue: " + t.getTitle(), "This task" + where + " was due " + DAY.format(t.getDueDate()) + ".",
+						TaskService.link(t), "overdue:" + t.getId() + ":" + t.getDueDate()));
+			} else {
+				String when = t.getDueDate().equals(today) ? "today" : t.getDueDate().equals(today.plusDays(1)) ? "tomorrow"
+						: DAY.format(t.getDueDate());
+				alerts.notify(org, to, null, new PmAlertService.Alert("DUE_SOON",
+						"Due " + when + ": " + t.getTitle(), "This task" + where + " is due " + when + ".",
+						TaskService.link(t), "due:" + t.getId() + ":" + t.getDueDate()));
+			}
+		}
+		return due.size();
+	}
+}

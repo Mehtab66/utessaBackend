@@ -14,4 +14,6 @@ public interface BalanceEntryRepository extends JpaRepository<BalanceEntry, UUID
 	List<BalanceEntry> findByOrganizationId(UUID organizationId);
 
 	List<BalanceEntry> findByOrganizationIdAndTimesheetId(UUID organizationId, UUID timesheetId);
+
+	boolean existsByOrganizationIdAndUserIdAndRefKey(UUID organizationId, UUID userId, String refKey);
 }

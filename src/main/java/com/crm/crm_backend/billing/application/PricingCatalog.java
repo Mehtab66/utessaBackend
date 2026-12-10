@@ -88,8 +88,24 @@ public class PricingCatalog {
 		}
 	}
 
+	/** The module's price; 400 when the module has no Stripe price yet (not for sale). */
 	public PriceInfo modulePrice(BillingModule module, BillingInterval interval) {
-		return current().modules().get(interval).get(module);
+		PriceInfo p = current().modules().get(interval).get(module);
+		if (p == null) {
+			throw ApiException.badRequest(module.label() + " can't be bought yet. Please contact support.");
+		}
+		return p;
+	}
+
+	/** Is this module for sale (a Stripe price is configured for both intervals)? */
+	public boolean sellsModule(BillingModule module) {
+		Snapshot s = current();
+		for (BillingInterval interval : BillingInterval.values()) {
+			if (s.modules().get(interval).get(module) == null) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public PriceInfo seatPrice(BillingInterval interval) {
@@ -157,6 +173,11 @@ public class PricingCatalog {
 				Map<BillingModule, PriceInfo> perModule = new EnumMap<>(BillingModule.class);
 				for (BillingModule module : BillingModule.values()) {
 					StripeProperties.IntervalPrices ip = cfg.forModule(module);
+					String ref = ip == null ? null : ip.forInterval(interval);
+					if (module == BillingModule.PROJECTS && (ref == null || ref.isBlank())) {
+						// Newer module without a Stripe product yet: not for sale, the rest of billing still works.
+						continue;
+					}
 					PriceInfo info = resolve(module.key(), interval, ip == null ? null : ip.forInterval(interval), problems);
 					if (info != null) {
 						perModule.put(module, info);

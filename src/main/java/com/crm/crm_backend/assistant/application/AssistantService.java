@@ -16,18 +16,20 @@ import org.springframework.stereotype.Service;
 
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
-import com.anthropic.core.JsonValue;
 import com.anthropic.errors.AnthropicException;
 import com.anthropic.errors.AnthropicServiceException;
+import com.anthropic.errors.UnauthorizedException;
+import com.anthropic.errors.PermissionDeniedException;
 import com.anthropic.errors.RateLimitException;
-import com.anthropic.models.messages.ContentBlock;
-import com.anthropic.models.messages.ContentBlockParam;
-import com.anthropic.models.messages.Message;
-import com.anthropic.models.messages.MessageCreateParams;
-import com.anthropic.models.messages.MessageParam;
-import com.anthropic.models.messages.OutputConfig;
-import com.anthropic.models.messages.StopReason;
-import com.anthropic.models.messages.TextBlock;
+import com.anthropic.models.beta.AnthropicBeta;
+import com.anthropic.models.beta.messages.BetaContentBlock;
+import com.anthropic.models.beta.messages.BetaContentBlockParam;
+import com.anthropic.models.beta.messages.BetaMessage;
+import com.anthropic.models.beta.messages.BetaMessageParam;
+import com.anthropic.models.beta.messages.BetaOutputConfig;
+import com.anthropic.models.beta.messages.BetaStopReason;
+import com.anthropic.models.beta.messages.BetaTextBlock;
+import com.anthropic.models.beta.messages.MessageCreateParams;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.net.SystemTrust;
 import com.crm.crm_backend.shared.security.UserPrincipal;
@@ -81,35 +83,37 @@ public class AssistantService {
 			throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
 					"The AI assistant isn't set up yet. Ask your administrator to add an Anthropic API key.");
 		}
-		List<MessageParam> messages = toMessages(history);
+		List<BetaMessageParam> messages = toMessages(history);
 		Set<String> lookups = new LinkedHashSet<>();
 
 		for (int step = 0; step < MAX_STEPS; step++) {
-			Message res = call(messages, tz);
-			StopReason stop = res.stopReason().orElse(StopReason.END_TURN);
+			BetaMessage res = call(messages, tz);
+			BetaStopReason stop = res.stopReason().orElse(BetaStopReason.END_TURN);
 
-			if (StopReason.REFUSAL.equals(stop)) {
+			if (BetaStopReason.REFUSAL.equals(stop)) {
 				return new ChatReply("I can't help with that one. Try asking about your patients, leads, tasks or schedule.", List.copyOf(lookups));
 			}
-			if (StopReason.TOOL_USE.equals(stop)) {
+			if (BetaStopReason.TOOL_USE.equals(stop)) {
+				// Echo the whole reply back (thinking and any fallback block included) so the next
+				// request continues the same turn.
 				messages.add(res.toParam());
-				List<ContentBlockParam> results = new ArrayList<>();
-				for (ContentBlock block : res.content()) {
+				List<BetaContentBlockParam> results = new ArrayList<>();
+				for (BetaContentBlock block : res.content()) {
 					block.toolUse().ifPresent(use -> {
 						lookups.add(use.name());
-						results.add(ContentBlockParam.ofToolResult(tools.run(p, tz, use)));
+						results.add(BetaContentBlockParam.ofToolResult(tools.run(p, tz, use)));
 					});
 				}
-				messages.add(MessageParam.ofUserOfContentBlockParams(results));
+				messages.add(BetaMessageParam.ofUserOfContentBlockParams(results));
 				continue;
 			}
 
 			String text = res.content().stream()
 					.flatMap(b -> b.text().stream())
-					.map(TextBlock::text)
+					.map(BetaTextBlock::text)
 					.collect(Collectors.joining("\n\n"))
 					.trim();
-			if (StopReason.MAX_TOKENS.equals(stop)) {
+			if (BetaStopReason.MAX_TOKENS.equals(stop)) {
 				text += "\n\n_(Answer cut short. Ask a narrower question for the rest.)_";
 			}
 			return new ChatReply(text.isEmpty() ? "I couldn't find an answer to that." : text, List.copyOf(lookups));
@@ -117,24 +121,34 @@ public class AssistantService {
 		return new ChatReply("That question needed too many lookups. Try asking something narrower.", List.copyOf(lookups));
 	}
 
-	private Message call(List<MessageParam> messages, String tz) {
+	private BetaMessage call(List<BetaMessageParam> messages, String tz) {
 		MessageCreateParams.Builder params = MessageCreateParams.builder()
 				.model(model)
 				.maxTokens(16000L)
 				.system(systemPrompt(tz))
 				// Chat-style lookups: medium keeps answers quick; thinking stays adaptive (default).
-				.outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.MEDIUM).build())
-				// If a safety classifier declines, let the API retry on its default fallback model.
-				.putAdditionalHeader("anthropic-beta", "server-side-fallback-2026-07-01")
-				.putAdditionalBodyProperty("fallbacks", JsonValue.from("default"))
+				.outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.MEDIUM).build())
+				// If a safety classifier declines, the API retries on its default fallback model.
+				// Beta endpoint, so a "fallback" block in the reply is a known type and echoes back cleanly.
+				.addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
+				.fallbacksDefault()
 				.messages(messages);
 		tools.definitions().forEach(params::addTool);
 		try {
-			return client.messages().create(params.build());
+			return client.beta().messages().create(params.build());
 		} catch (RateLimitException e) {
 			throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "The AI assistant is busy right now. Try again in a minute.");
+		} catch (UnauthorizedException | PermissionDeniedException e) {
+			log.warn("Claude API rejected the key ({}): {}", e.statusCode(), e.getMessage());
+			throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+					"The AI assistant's Anthropic API key isn't valid. Ask your administrator to check it.");
 		} catch (AnthropicServiceException e) {
-			log.warn("Claude API error {}: {}", e.statusCode(), e.getMessage());
+			String detail = e.apiMessage().orElse(e.getMessage());
+			log.warn("Claude API error {} (request {}): {}", e.statusCode(), e.requestId().orElse("-"), detail);
+			if (detail != null && detail.toLowerCase().contains("credit balance")) {
+				throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+						"The AI assistant is out of Anthropic credits. Ask your administrator to add credits in the Anthropic Console (Plans & Billing).");
+			}
 			throw new ApiException(HttpStatus.BAD_GATEWAY, "The AI service returned an error. Try again.");
 		} catch (AnthropicException e) {
 			log.warn("Claude API unreachable: {}", e.getMessage());
@@ -142,12 +156,12 @@ public class AssistantService {
 		}
 	}
 
-	private static List<MessageParam> toMessages(List<ChatTurn> history) {
+	private static List<BetaMessageParam> toMessages(List<ChatTurn> history) {
 		if (history == null || history.isEmpty()) {
 			throw ApiException.badRequest("Ask a question first.");
 		}
 		List<ChatTurn> recent = history.size() > MAX_HISTORY ? history.subList(history.size() - MAX_HISTORY, history.size()) : history;
-		List<MessageParam> out = new ArrayList<>();
+		List<BetaMessageParam> out = new ArrayList<>();
 		String expected = "user";
 		for (ChatTurn t : recent) {
 			String content = t.content() == null ? "" : t.content().trim();
@@ -163,7 +177,7 @@ public class AssistantService {
 			if (!expected.equals(t.role())) {
 				throw ApiException.badRequest("The conversation is out of order. Start a new chat.");
 			}
-			out.add("user".equals(t.role()) ? MessageParam.ofUser(content) : MessageParam.ofAssistant(content));
+			out.add("user".equals(t.role()) ? BetaMessageParam.ofUser(content) : BetaMessageParam.ofAssistant(content));
 			expected = "user".equals(expected) ? "assistant" : "user";
 		}
 		if (out.isEmpty() || "user".equals(expected)) {

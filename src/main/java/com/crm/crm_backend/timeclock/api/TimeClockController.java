@@ -77,10 +77,12 @@ public class TimeClockController {
 	private final BalanceService balances;
 	private final PayRateService rates;
 	private final AlertService alerts;
+	private final com.crm.crm_backend.timeclock.application.PayPeriodService payPeriods;
 
 	public TimeClockController(ClockService clock, EntryService entries, TimesheetService timesheets, PtoService pto,
 			PayrollService payroll, TcSettingsService settings, ScheduleService schedule, BalanceService balances,
-			PayRateService rates, AlertService alerts) {
+			PayRateService rates, AlertService alerts, com.crm.crm_backend.timeclock.application.PayPeriodService payPeriods) {
+		this.payPeriods = payPeriods;
 		this.schedule = schedule;
 		this.balances = balances;
 		this.rates = rates;
@@ -220,9 +222,13 @@ public class TimeClockController {
 	@GetMapping("/payroll.csv")
 	public ResponseEntity<String> payrollCsv(@AuthenticationPrincipal UserPrincipal p,
 			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+			@RequestParam(required = false) String format) {
 		PayrollView v = payroll.report(p, from, to);
-		String csv = payroll.csv(p, v.from(), v.to());
+		String csv = payroll.csv(p, v.from(), v.to(), format);
+		if (v.payPeriod()) {
+			payPeriods.markExported(p.organizationId(), v.from());
+		}
 		return ResponseEntity.ok()
 				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"payroll-" + v.from() + "-to-" + v.to() + ".csv\"")
 				.contentType(new MediaType("text", "csv"))

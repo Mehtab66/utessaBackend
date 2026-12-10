@@ -30,6 +30,9 @@ import com.crm.crm_backend.timeclock.domain.TimeEntry;
 import com.crm.crm_backend.timeclock.domain.Timesheet;
 import com.crm.crm_backend.timeclock.infrastructure.TimeEntryRepository;
 import com.crm.crm_backend.timeclock.infrastructure.TimesheetRepository;
+import com.crm.crm_backend.timeclock.infrastructure.PayPeriodRepository;
+import com.crm.crm_backend.timeclock.api.dto.PayrollDtos.AutoRunResult;
+import com.crm.crm_backend.timeclock.api.dto.PayrollDtos.FixView;
 
 /** One person's pay period: day-by-day hours, overtime, time off, schedule, flags, and the approval workflow. */
 @Service
@@ -41,9 +44,13 @@ public class TimesheetService {
 	private final ScheduleService schedule;
 	private final BalanceService balances;
 	private final AlertService alerts;
+	private final FixService fixes;
+	private final PayPeriodRepository payPeriods;
 
 	public TimesheetService(TimeEntryRepository entries, TimesheetRepository timesheets, TcSupport support, ScheduleService schedule,
-			BalanceService balances, AlertService alerts) {
+			BalanceService balances, AlertService alerts, FixService fixes, PayPeriodRepository payPeriods) {
+		this.fixes = fixes;
+		this.payPeriods = payPeriods;
 		this.entries = entries;
 		this.timesheets = timesheets;
 		this.support = support;
@@ -81,6 +88,7 @@ public class TimesheetService {
 		if (period.start().isAfter(LocalDate.now(zone))) {
 			throw ApiException.badRequest("That pay period hasn't started yet.");
 		}
+		requireNotClosed(org, period);
 		Timesheet t = timesheets.findByOrganizationIdAndUserIdAndPeriodStart(org, p.userId(), period.start()).orElse(null);
 		if (t != null && Timesheet.APPROVED.equals(t.getStatus())) {
 			throw ApiException.conflict("This timesheet is already approved.");
@@ -96,6 +104,7 @@ public class TimesheetService {
 		}
 		t.setStatus(Timesheet.SUBMITTED);
 		t.setSubmittedAt(Instant.now());
+		t.setAutoDecided(false);
 		t.setNote(TcSupport.clean(note, 1000));
 		t.setDecidedAt(null);
 		t.setDecidedBy(null);
@@ -124,12 +133,14 @@ public class TimesheetService {
 		}
 		Timesheet t = timesheets.findByOrganizationIdAndUserIdAndPeriodStart(org, userId, period.start())
 				.orElseGet(() -> fresh(org, userId, period));
+		requireNotClosed(org, period);
 		t.setStatus(Timesheet.APPROVED);
+		t.setAutoDecided(false);
 		decide(p, t, note);
 		timesheets.saveAndFlush(t);
 		// PTO / sick hours earned from the approved worked time
 		Detail d = detail(org, s, userId, m.name(), period, Instant.now(), true);
-		balances.accrue(p, t, d.totals().regularMinutes() + d.totals().overtimeMinutes());
+		balances.accrue(p, t, d.totals().workPaidMinutes());
 		if (!userId.equals(p.userId())) {
 			alerts.notify(org, userId, new AlertService.Alert("TIMESHEET_APPROVED", "Your timesheet was approved",
 					support.name(p.userId()) + " approved your timesheet for " + period.start() + " to " + period.end() + ".",
@@ -153,8 +164,10 @@ public class TimesheetService {
 		}
 		TcSettings s = support.settings(org);
 		TimeCalc.Period period = TcSupport.period(s, periodStart);
+		requireNotClosed(org, period);
 		Timesheet t = timesheets.findByOrganizationIdAndUserIdAndPeriodStart(org, userId, period.start())
 				.orElseGet(() -> fresh(org, userId, period));
+		t.setAutoDecided(false);
 		boolean wasApproved = Timesheet.APPROVED.equals(t.getStatus());
 		t.setStatus(Timesheet.REJECTED);
 		decide(p, t, note);
@@ -174,23 +187,37 @@ public class TimesheetService {
 		support.requireAdmin(p);
 		UUID org = support.org(p);
 		TcSettings s = support.settings(org);
+		TimeCalc.Period period = TcSupport.period(s, periodStart == null ? LocalDate.now(TcSupport.zone(s)) : periodStart);
+		return team(p, org, s, period);
+	}
+
+	/** The team's period with no access check (closing a period, automatic runs). */
+	TeamPeriodView teamFor(UUID org, TimeCalc.Period period) {
+		return team(null, org, support.settings(org), period);
+	}
+
+	private TeamPeriodView team(UserPrincipal p, UUID org, TcSettings s, TimeCalc.Period period) {
 		ZoneId zone = TcSupport.zone(s);
-		TimeCalc.Period period = TcSupport.period(s, periodStart == null ? LocalDate.now(zone) : periodStart);
 		Instant now = Instant.now();
 
 		Map<UUID, Timesheet> sheets = timesheets.findByOrganizationIdAndPeriodStart(org, period.start()).stream()
 				.collect(Collectors.toMap(Timesheet::getUserId, t -> t, (a, b) -> a));
 		Bulk bulk = bulk(org, s, period);
+		Map<UUID, Long> pending = fixes.pendingCounts(org, period.start(), period.end(), zone);
 
 		List<TeamPeriodRow> rows = new ArrayList<>();
 		for (Member m : support.members(org).values()) {
 			Detail d = detail(s, m.userId(), m.name(), period, now, bulk);
 			Timesheet t = sheets.get(m.userId());
+			long fixCount = pending.getOrDefault(m.userId(), 0L);
 			rows.add(new TeamPeriodRow(m.userId(), m.name(), m.role(), m.roleName(), t == null ? Timesheet.OPEN : t.getStatus(), d.totals(),
-					d.hasOpen(), d.shifts(), t == null ? null : t.getSubmittedAt(), d.flags()));
+					d.hasOpen(), d.shifts(), t == null ? null : t.getSubmittedAt(), d.flags(), t != null && t.isAutoDecided(),
+					issues(d, fixCount), (int) fixCount));
 		}
 		return new TeamPeriodView(period.start(), period.end(), TcSupport.period(s, period.start().minusDays(1)).start(),
-				period.end().plusDays(1), rows);
+				period.end().plusDays(1), rows,
+				payPeriods.findByOrganizationIdAndPeriodStart(org, period.start()).map(PayPeriodService::view).orElse(null),
+				p == null ? List.of() : fixes.inRange(p, org, null, period.start(), period.end(), true));
 	}
 
 	/* ── One person's period, worked out ────────────────────────────── */
@@ -201,7 +228,7 @@ public class TimesheetService {
 	}
 
 	record Detail(Map<LocalDate, TimeCalc.DayTotals> days, List<DayView> dayViews, Totals totals, Flags flags, boolean hasOpen,
-			int shifts) {
+			int shifts, int selfEdited) {
 	}
 
 	Bulk bulk(UUID org, TcSettings s, TimeCalc.Period period) {
@@ -268,14 +295,19 @@ public class TimesheetService {
 				edited += e.edited() ? 1 : 0;
 			}
 			dayViews.add(new DayView(d, dt.workedMinutes(), dt.regularMinutes(), dt.overtimeMinutes(), dt.breakMinutes(),
-					o == null ? 0 : o.minutes(), o == null ? List.of() : o.labels(), ev, dt.paidBreakMinutes(), scheduled, sv, missed));
+					o == null ? 0 : o.minutes(), o == null ? List.of() : o.labels(), ev, dt.paidBreakMinutes(), scheduled, sv, missed,
+					dt.doubleTimeMinutes()));
 		}
 		Totals base = totals(days, off);
 		Totals totals = new Totals(base.workedMinutes(), base.regularMinutes(), base.overtimeMinutes(), base.breakMinutes(),
-				base.ptoMinutes(), base.paidMinutes(), base.paidBreakMinutes(), scheduledTotal);
+				base.ptoMinutes(), base.paidMinutes(), base.paidBreakMinutes(), scheduledTotal, base.doubleTimeMinutes());
 		boolean open = list.stream().anyMatch(e -> e.isOpen() && inPeriod(e, period, zone));
 		int shifts = (int) list.stream().filter(e -> inPeriod(e, period, zone)).count();
-		return new Detail(days, dayViews, totals, new Flags(late, leftEarly, noShow, autoClosed, mealWaived, breakOver, edited), open, shifts);
+		// changed by the person themself (not a manager, not an approved fix)
+		int selfEdited = (int) list.stream()
+				.filter(e -> inPeriod(e, period, zone) && e.isEdited() && user.equals(e.getUpdatedBy())).count();
+		return new Detail(days, dayViews, totals, new Flags(late, leftEarly, noShow, autoClosed, mealWaived, breakOver, edited), open, shifts,
+				selfEdited);
 	}
 
 	private TimesheetView build(UserPrincipal p, UUID org, TcSettings s, UUID subject, String name, TimeCalc.Period period) {
@@ -290,11 +322,16 @@ public class TimesheetService {
 		boolean started = !period.start().isAfter(LocalDate.now(zone));
 		boolean canSubmit = self && started && !d.hasOpen()
 				&& (Timesheet.OPEN.equals(status) || Timesheet.REJECTED.equals(status));
-		boolean canDecide = admin && (!self || "OWNER".equalsIgnoreCase(p.role()));
+		boolean closed = support.periodClosed(org, period.start());
+		boolean canDecide = admin && !closed && (!self || "OWNER".equalsIgnoreCase(p.role()));
+		List<FixView> fixList = fixes.inRange(p, org, subject, period.start(), period.end(), false);
+		long pendingFixes = fixList.stream().filter(f -> "PENDING".equals(f.status())).count();
+		boolean canAskFix = self && started && !closed && !Timesheet.APPROVED.equals(status);
 		return new TimesheetView(t == null ? null : t.getId(), subject, name, period.start(), period.end(), status,
 				t == null ? null : t.getNote(), t == null ? null : t.getSubmittedAt(), t == null ? null : t.getDecidedAt(),
-				t == null ? null : t.getDecidedByName(), d.dayViews(), d.totals(), d.hasOpen(), canEdit, canSubmit, canDecide, self,
-				TcSupport.period(s, period.start().minusDays(1)).start(), period.end().plusDays(1), d.flags());
+				t == null ? null : t.getDecidedByName(), d.dayViews(), d.totals(), d.hasOpen(), canEdit && !closed, canSubmit && !closed,
+				canDecide, self, TcSupport.period(s, period.start().minusDays(1)).start(), period.end().plusDays(1), d.flags(),
+				t != null && t.isAutoDecided(), issues(d, pendingFixes), fixList, closed, canAskFix);
 	}
 
 	static Totals totals(Map<LocalDate, TimeCalc.DayTotals> days, Map<LocalDate, TcSupport.DayOff> off) {
@@ -303,7 +340,9 @@ public class TimesheetService {
 		long ot = 0;
 		long breaks = 0;
 		long paidBreaks = 0;
+		long dt = 0;
 		for (TimeCalc.DayTotals d : days.values()) {
+			dt += d.doubleTimeMinutes();
 			worked += d.workedMinutes();
 			regular += d.regularMinutes();
 			ot += d.overtimeMinutes();
@@ -311,7 +350,123 @@ public class TimesheetService {
 			paidBreaks += d.paidBreakMinutes();
 		}
 		long pto = off.entrySet().stream().filter(e -> days.containsKey(e.getKey())).mapToLong(e -> e.getValue().minutes()).sum();
-		return new Totals(worked, regular, ot, breaks, pto, regular + ot + pto, paidBreaks, 0);
+		return new Totals(worked, regular, ot, breaks, pto, regular + ot + dt + pto, paidBreaks, 0, dt);
+	}
+
+	/** What a manager should check before this timesheet is paid. Empty = it can be approved automatically. */
+	static List<String> issues(Detail d, long pendingFixes) {
+		List<String> out = new ArrayList<>();
+		Flags f = d.flags();
+		if (d.hasOpen()) {
+			out.add("Still clocked in");
+		}
+		if (f.autoClosed() > 0) {
+			out.add(count(f.autoClosed(), "shift was", "shifts were") + " clocked out automatically");
+		}
+		if (pendingFixes > 0) {
+			out.add(count((int) pendingFixes, "time fix is", "time fixes are") + " waiting");
+		}
+		if (f.noShow() > 0) {
+			out.add("Missed " + count(f.noShow(), "scheduled shift", "scheduled shifts"));
+		}
+		if (d.selfEdited() > 0) {
+			out.add("Changed " + count(d.selfEdited(), "shift", "shifts") + " by hand");
+		}
+		if (f.mealWaived() > 0) {
+			out.add("Worked through " + count(f.mealWaived(), "meal break", "meal breaks"));
+		}
+		return out;
+	}
+
+	private static String count(int n, String one, String many) {
+		return n + " " + (n == 1 ? one : many);
+	}
+
+	/* ── Automatic submit and approve ───────────────────────────────── */
+
+	/**
+	 * After a pay period ends (plus the grace time): open timesheets are sent in for people, and every
+	 * timesheet with nothing to check is approved. The rest wait for a manager, who gets one alert.
+	 * Runs again later, so a timesheet is approved as soon as its last problem is fixed.
+	 */
+	@Transactional
+	public AutoRunResult autoDecide(UUID org, TimeCalc.Period period, Instant now) {
+		TcSettings s = support.settings(org);
+		if ((!s.isAutoSubmitTimesheets() && !s.isAutoApproveTimesheets()) || support.periodClosed(org, period.start())) {
+			return new AutoRunResult(0, 0, 0, false);
+		}
+		ZoneId zone = TcSupport.zone(s);
+		Map<UUID, Timesheet> sheets = timesheets.findByOrganizationIdAndPeriodStart(org, period.start()).stream()
+				.collect(Collectors.toMap(Timesheet::getUserId, t -> t, (a, b) -> a));
+		Bulk bulk = bulk(org, s, period);
+		Map<UUID, Long> pending = fixes.pendingCounts(org, period.start(), period.end(), zone);
+		String range = TimeText.range(period.start(), period.end());
+		int submitted = 0;
+		int approved = 0;
+		int look = 0;
+		for (Member m : support.members(org).values()) {
+			Detail d = detail(s, m.userId(), m.name(), period, now, bulk);
+			if (d.shifts() == 0 && d.totals().ptoMinutes() == 0) {
+				continue; // nothing to pay
+			}
+			Timesheet t = sheets.get(m.userId());
+			String status = t == null ? Timesheet.OPEN : t.getStatus();
+			if (Timesheet.APPROVED.equals(status) || Timesheet.REJECTED.equals(status)) {
+				continue; // done, or waiting on the person
+			}
+			List<String> issues = issues(d, pending.getOrDefault(m.userId(), 0L));
+			if (t == null) {
+				t = fresh(org, m.userId(), period);
+			}
+			if (Timesheet.OPEN.equals(status)) {
+				if (!s.isAutoSubmitTimesheets() || d.hasOpen()) {
+					look += d.hasOpen() ? 1 : 0;
+					continue;
+				}
+				t.setStatus(Timesheet.SUBMITTED);
+				t.setSubmittedAt(now);
+				t.setAutoDecided(true);
+				submitted++;
+			}
+			if (s.isAutoApproveTimesheets() && issues.isEmpty()) {
+				t.setStatus(Timesheet.APPROVED);
+				t.setDecidedBy(null);
+				t.setDecidedByName(FixService.SYSTEM);
+				t.setDecidedAt(now);
+				t.setAutoDecided(true);
+				t.setIssues(new ArrayList<>());
+				timesheets.saveAndFlush(t);
+				balances.accrue(null, t, d.totals().workPaidMinutes());
+				alerts.notify(org, m.userId(), new AlertService.Alert("TIMESHEET_APPROVED", "Your timesheet was approved",
+						"Your timesheet for " + range + " had nothing to check, so it was approved automatically.",
+						"/app/timeclock/timesheet?period=" + period.start()));
+				approved++;
+			} else {
+				boolean justSent = t.getId() == null || Timesheet.OPEN.equals(status);
+				t.setIssues(new ArrayList<>(issues));
+				timesheets.saveAndFlush(t);
+				if (justSent) {
+					alerts.notify(org, m.userId(), new AlertService.Alert("TIMESHEET_SUBMITTED", "Your timesheet was sent in",
+							"The pay period " + range + " ended, so your timesheet was sent to your manager for you.",
+							"/app/timeclock/timesheet?period=" + period.start()));
+				}
+				look++;
+			}
+		}
+		if (look > 0) {
+			alerts.notifyManagers(org, null, new AlertService.Alert("TIMESHEETS_TO_CHECK",
+					look == 1 ? "1 timesheet needs a look" : look + " timesheets need a look",
+					"Pay period " + range + ": " + (approved > 0 ? approved + " approved automatically. " : "")
+							+ "The rest have something to check, like a missed clock-out or a time fix.",
+					"/app/timeclock/approvals?period=" + period.start(), "TS_CHECK:" + period.start()));
+		}
+		return new AutoRunResult(submitted, approved, look, false);
+	}
+
+	private void requireNotClosed(UUID org, TimeCalc.Period period) {
+		if (support.periodClosed(org, period.start())) {
+			throw ApiException.conflict("This pay period is closed and went to payroll. Reopen the period first.");
+		}
 	}
 
 	/** Shifts for the whole workweeks around the period (needed for weekly overtime), plus any open shift. */

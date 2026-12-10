@@ -99,7 +99,7 @@ class EntitlementServiceTest {
 	void newPracticeIsInTrialWithAllModulesAndTenMembers() {
 		Entitlements e = get();
 		assertThat(e.state()).isEqualTo(State.TRIAL);
-		assertThat(e.modules()).containsExactlyInAnyOrder("crm", "ops", "mkt", "tc");
+		assertThat(e.modules()).containsExactlyInAnyOrder("crm", "ops", "mkt", "tc", "pm");
 		assertThat(e.maxMembers()).isEqualTo(10);
 		assertThat(e.accessEndsAt()).isEqualTo(org.getTrialEndsAt());
 	}
@@ -111,7 +111,7 @@ class EntitlementServiceTest {
 		row.setTrialEnd(now.plus(Duration.ofDays(5)));
 		Entitlements e = get();
 		assertThat(e.state()).isEqualTo(State.TRIAL);
-		assertThat(e.modules()).hasSize(4);
+		assertThat(e.modules()).hasSize(5);
 		assertThat(e.trialEndsAt()).isEqualTo(row.getTrialEnd());
 	}
 

@@ -15,9 +15,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import com.anthropic.core.JsonValue;
-import com.anthropic.models.messages.Tool;
-import com.anthropic.models.messages.ToolResultBlockParam;
-import com.anthropic.models.messages.ToolUseBlock;
+import com.anthropic.models.beta.messages.BetaTool;
+import com.anthropic.models.beta.messages.BetaToolResultBlockParam;
+import com.anthropic.models.beta.messages.BetaToolUseBlock;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientResponse;
 import com.crm.crm_backend.crm.application.AppointmentService;
 import com.crm.crm_backend.crm.application.CrmOverviewService;
@@ -63,7 +63,7 @@ public class AssistantTools {
 
 	/* ── Definitions ─────────────────────────────────────────────────── */
 
-	public List<Tool> definitions() {
+	public List<BetaTool> definitions() {
 		return List.of(
 				tool("search_records",
 						"Search the practice's patients, leads, opportunities and referral partners by name, phone, email or MRN. Use this first when the user names a person.",
@@ -103,8 +103,8 @@ public class AssistantTools {
 
 	/* ── Execution ───────────────────────────────────────────────────── */
 
-	public ToolResultBlockParam run(UserPrincipal p, String tz, ToolUseBlock call) {
-		ToolResultBlockParam.Builder result = ToolResultBlockParam.builder().toolUseId(call.id());
+	public BetaToolResultBlockParam run(UserPrincipal p, String tz, BetaToolUseBlock call) {
+		BetaToolResultBlockParam.Builder result = BetaToolResultBlockParam.builder().toolUseId(call.id());
 		try {
 			Map<String, Object> in = call._input().convert(new TypeReference<Map<String, Object>>() { });
 			Object out = switch (call.name()) {
@@ -230,13 +230,13 @@ public class AssistantTools {
 		}
 	}
 
-	private static Tool tool(String name, String description, Map<String, Object> props, List<String> required) {
-		Tool.InputSchema.Properties.Builder pb = Tool.InputSchema.Properties.builder();
+	private static BetaTool tool(String name, String description, Map<String, Object> props, List<String> required) {
+		BetaTool.InputSchema.Properties.Builder pb = BetaTool.InputSchema.Properties.builder();
 		props.forEach((k, v) -> pb.putAdditionalProperty(k, JsonValue.from(v)));
-		return Tool.builder()
+		return BetaTool.builder()
 				.name(name)
 				.description(description)
-				.inputSchema(Tool.InputSchema.builder().properties(pb.build()).required(required).build())
+				.inputSchema(BetaTool.InputSchema.builder().properties(pb.build()).required(required).build())
 				.build();
 	}
 

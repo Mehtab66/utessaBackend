@@ -21,6 +21,7 @@ public final class BillingTestData {
 			"ops", new long[] { 4000, 40000 },
 			"mkt", new long[] { 2500, 25000 },
 			"tc", new long[] { 2000, 20000 },
+			"pm", new long[] { 5000, 55000 },
 			PricingCatalog.SEAT, new long[] { 1000, 10000 });
 
 	public static String priceId(String key, BillingInterval interval) {

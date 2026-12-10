@@ -52,6 +52,7 @@ public class EntryService {
 		UUID org = support.org(p);
 		UUID subject = req.userId() == null ? p.userId() : req.userId();
 		boolean admin = authorize(p, subject, org);
+		support.requireTracked(org, subject);
 		TcSettings s = support.settings(org);
 		ZoneId zone = TcSupport.zone(s);
 		String reason = requireReason(req.reason());
@@ -221,7 +222,7 @@ public class EntryService {
 		return r;
 	}
 
-	private static int validate(Instant in, Instant out, Integer breakMinutes, int paidBreaks) {
+	static int validate(Instant in, Instant out, Integer breakMinutes, int paidBreaks) {
 		if (!out.isAfter(in)) {
 			throw ApiException.badRequest("Clock-out must be after clock-in.");
 		}

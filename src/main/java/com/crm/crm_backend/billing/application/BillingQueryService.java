@@ -52,6 +52,7 @@ public class BillingQueryService {
 	public PricingResponse pricing(UserPrincipal principal) {
 		access.requireMember(principal);
 		List<ModulePrice> modules = Arrays.stream(BillingModule.values())
+				.filter(catalog::sellsModule)
 				.map(m -> new ModulePrice(m.key(), m.label(),
 						money(catalog.modulePrice(m, BillingInterval.MONTHLY)),
 						money(catalog.modulePrice(m, BillingInterval.YEARLY))))

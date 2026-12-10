@@ -138,8 +138,14 @@ public class SubscriptionChangeService {
 		Plan plan = plan(ctx, request.modules(), request.seats(), request.interval());
 		requireSingleKind(plan, ctx.booked() != null);
 		ChangeTiming timing = timing(plan, ctx, request.timing());
-		requireNoBookingForImmediate(ctx, timing);
-		boolean charges = chargesNow(plan, timing, ctx);
+		requireNoBookingForImmediate(ctx, plan, timing);
+		// Adding while a change is booked: charge the addition on today's plan; the booking keeps it too.
+		Plan nowPlan = addsOnTopOfBooking(ctx, plan, timing) ? addNowPlan(ctx, plan) : plan;
+		if (nowPlan.kind() == Kind.NO_CHANGE) {
+			// Only takes back part of the booked change (e.g. keeps a module booked for removal): rebook it.
+			timing = ChangeTiming.PERIOD_END;
+		}
+		boolean charges = chargesNow(nowPlan, timing, ctx);
 		long prorationDate = gateway.nowFor(ctx.stripeSub());
 		String currency = catalog.currency();
 
@@ -155,7 +161,7 @@ public class SubscriptionChangeService {
 			nextAt = ctx.row().getTrialEnd();
 			lines = targetLines(plan);
 		} else if (timing == ChangeTiming.IMMEDIATE) {
-			Invoice inv = gateway.previewInvoice(previewParams(ctx, plan, charges, prorationDate));
+			Invoice inv = gateway.previewInvoice(previewParams(ctx, nowPlan, charges, prorationDate));
 			effectiveAt = Instant.ofEpochSecond(prorationDate);
 			Set<String> pending = gateway.pendingInvoiceItemIds(ctx.stripeSub().getCustomer());
 			lines = invoiceLines(inv, pending);
@@ -273,12 +279,14 @@ public class SubscriptionChangeService {
 		Ctx ctx = load(orgId);
 		Plan plan = plan(ctx, modules, seats, interval);
 		requireKindFor(endpoint, plan, ctx.booked() != null);
-		ChangeTiming timing = timing(plan, ctx, requestedTiming);
-		boolean charges = chargesNow(plan, timing, ctx);
+		requireNoBookingForImmediate(ctx, plan, timing(plan, ctx, requestedTiming));
+		boolean onTop = addsOnTopOfBooking(ctx, plan, timing(plan, ctx, requestedTiming));
+		Plan nowPlan = onTop ? addNowPlan(ctx, plan) : plan;
+		ChangeTiming timing = onTop && nowPlan.kind() == Kind.NO_CHANGE ? ChangeTiming.PERIOD_END : timing(plan, ctx, requestedTiming);
+		boolean charges = chargesNow(nowPlan, timing, ctx);
 		if (charges && "past_due".equals(ctx.row().getSubscriptionStatus())) {
 			throw ApiException.conflict("There's an unpaid invoice. Update your payment method and pay it before adding to your plan.");
 		}
-		requireNoBookingForImmediate(ctx, timing);
 		Long prorationDate = null;
 		if (charges) {
 			prorationDate = tokens.require(previewToken, orgId, changeHash(plan, timing), ctx.stateHash()).prorationDate();
@@ -291,9 +299,10 @@ public class SubscriptionChangeService {
 			if (!fresh.stateHash().equals(ctx.stateHash())) {
 				throw new ApiException(HttpStatus.CONFLICT, "Your subscription changed while this request was running. Preview the change again.");
 			}
-			ChangeResponse response = timing == ChangeTiming.IMMEDIATE
-					? applyNow(fresh, plan, charges, proration, op)
-					: bookForRenewal(fresh, plan, op);
+			ChangeResponse response = timing != ChangeTiming.IMMEDIATE
+					? bookForRenewal(fresh, plan, op)
+					: onTop ? addOnTopOfBooking(fresh, plan, nowPlan, charges, proration, op)
+					: applyNow(fresh, plan, charges, proration, op);
 			log.info("Subscription change {} ({}, {}) for organization {}: {}", endpoint, plan.kind(), timing, orgId, response.result());
 			return new IdempotencyService.Result<>(response, fresh.stripeSub().getId());
 		});
@@ -480,13 +489,63 @@ public class SubscriptionChangeService {
 		return null;
 	}
 
-	private static void requireNoBookingForImmediate(Ctx ctx, ChangeTiming timing) {
+	/**
+	 * With a change booked for the renewal, only additions can happen now (they go on top of the
+	 * booking, see {@link #addOnTopOfBooking}). Anything else now would undo the booking.
+	 */
+	private static void requireNoBookingForImmediate(Ctx ctx, Plan plan, ChangeTiming timing) {
 		// Only a change still waiting for the renewal blocks; a schedule left over from one that
 		// already happened doesn't (it is released before the change, see applyNow).
-		if (timing == ChangeTiming.IMMEDIATE && !ctx.inTrial() && ctx.booked() != null) {
-			throw ApiException.conflict("A change is already booked for your next renewal"
-					+ " (" + ctx.row().getScheduledChangeAt() + "). Cancel it first, then make this change.");
+		if (timing == ChangeTiming.IMMEDIATE && !ctx.inTrial() && ctx.booked() != null && plan.kind() != Kind.UPGRADE) {
+			String when = ctx.row().getScheduledChangeAt() == null ? "your next renewal"
+					: "your next renewal on " + java.time.format.DateTimeFormatter.ofPattern("MMMM d, yyyy")
+							.format(ctx.row().getScheduledChangeAt().atZone(java.time.ZoneOffset.UTC));
+			throw ApiException.conflict("A change is already booked for " + when
+					+ ". Cancel the booked change first, then make this change.");
 		}
+	}
+
+	/** An addition made now while another change waits for the renewal. */
+	private static boolean addsOnTopOfBooking(Ctx ctx, Plan plan, ChangeTiming timing) {
+		return timing == ChangeTiming.IMMEDIATE && !ctx.inTrial() && ctx.booked() != null && plan.kind() == Kind.UPGRADE;
+	}
+
+	/** The same addition applied to today's plan (the booked plan may differ from it). */
+	private Plan addNowPlan(Ctx ctx, Plan plan) {
+		return addNowPlan(ctx.current(), ctx.interval(), plan, catalog);
+	}
+
+	static Plan addNowPlan(List<Current> current, BillingInterval interval, Plan plan, PricingCatalog catalog) {
+		SortedSet<String> keys = new TreeSet<>();
+		current.stream().map(Current::key).filter(k -> !SubscriptionItem.SEAT_KEY.equals(k)).forEach(keys::add);
+		keys.addAll(plan.addedModules());
+		int seats = current.stream().filter(c -> SubscriptionItem.SEAT_KEY.equals(c.key())).mapToInt(Current::quantity).sum()
+				+ Math.max(0, plan.seatsTo() - plan.seatsFrom());
+		return ChangePlanner.plan(current, interval, new Target(keys, seats, interval), catalog);
+	}
+
+	/**
+	 * Adds now and keeps the booked change: lets go of the booking, applies the addition to today's
+	 * plan (charging for it), then books the renewal again as the booked plan plus the addition.
+	 */
+	private ChangeResponse addOnTopOfBooking(Ctx ctx, Plan plan, Plan nowPlan, boolean charges, Long prorationDate,
+			IdempotencyService.Context op) {
+		gateway.releaseSchedule(ctx.stripeSub().getSchedule(), op.stripeKey("release-for-addition"));
+		ChangeResponse added = applyNow(load(ctx.orgId()), nowPlan, charges, prorationDate, op);
+		try {
+			Ctx after = load(ctx.orgId());
+			Plan renewal = ChangePlanner.plan(after.current(), after.interval(), plan.target(), catalog);
+			if (renewal.kind() != Kind.NO_CHANGE) {
+				bookForRenewal(after, renewal, op);
+			}
+		} catch (RuntimeException ex) {
+			// The addition (and any payment) already happened, so don't fail the request: the summary
+			// returned below simply shows no booked change, and Billing lets the owner book it again.
+			log.error("Addition applied for organization {} but the booked renewal change couldn't be re-booked: {}",
+					ctx.orgId(), ex.getMessage());
+		}
+		return new ChangeResponse(added.result(), added.effectiveAt(), added.amountInvoiced(), added.paymentUrl(),
+				queries.subscription(ctx.orgId()));
 	}
 
 	private static List<String> normalizeModules(Set<String> modules) {

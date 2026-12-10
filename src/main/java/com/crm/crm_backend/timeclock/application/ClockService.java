@@ -58,7 +58,7 @@ public class ClockService {
 
 	@Transactional
 	public StatusView clockIn(UserPrincipal p, String note) {
-		support.require(p);
+		support.requireTracksTime(p);
 		UUID org = support.org(p);
 		TcSettings s = support.settings(org);
 		ZoneId zone = TcSupport.zone(s);
@@ -276,7 +276,7 @@ public class ClockService {
 		for (int i = 0; i < 7; i++) {
 			TimeCalc.DayTotals d = days.getOrDefault(weekStart.plusDays(i), empty(today));
 			weekMin += d.workedMinutes();
-			weekOt += d.overtimeMinutes();
+			weekOt += d.overtimeMinutes() + d.doubleTimeMinutes();
 		}
 		long periodMin = days.values().stream()
 				.filter(d -> !d.date().isBefore(period.start()) && !d.date().isAfter(period.end()))

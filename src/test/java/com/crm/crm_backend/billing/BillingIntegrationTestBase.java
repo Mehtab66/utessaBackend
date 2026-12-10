@@ -92,7 +92,7 @@ public abstract class BillingIntegrationTestBase {
 		Instant start = Instant.now().minus(Duration.ofDays(daysAgo));
 		o.setTrialStartsAt(start);
 		o.setTrialEndsAt(start.plus(Duration.ofDays(14)));
-		Set<String> services = new HashSet<>(Set.of("crm", "ops", "mkt", "tc"));
+		Set<String> services = new HashSet<>(Set.of("crm", "ops", "mkt", "tc", "pm"));
 		o.setEnabledServices(services);
 		return organizations.saveAndFlush(o);
 	}

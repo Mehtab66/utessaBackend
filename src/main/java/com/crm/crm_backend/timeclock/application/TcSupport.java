@@ -25,7 +25,9 @@ import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.organization.application.RolePermissions;
+import com.crm.crm_backend.timeclock.domain.Holiday;
 import com.crm.crm_backend.timeclock.domain.PayRate;
+import com.crm.crm_backend.timeclock.infrastructure.HolidayRepository;
 import com.crm.crm_backend.timeclock.domain.ScheduleShift;
 import com.crm.crm_backend.timeclock.infrastructure.PayRateRepository;
 import com.crm.crm_backend.identity.domain.User;
@@ -47,7 +49,9 @@ import com.crm.crm_backend.timeclock.infrastructure.TimesheetRepository;
 
 /** Shared Time Clock helpers: permissions, the practice's rules, members, locks and time off by day. */
 @Component
-public class TcSupport {
+public class TcSupport implements com.crm.crm_backend.shared.security.OwnTimeTracking {
+
+	private static final String OWNER = "OWNER";
 
 	/** Every practice member: punch, own timesheet, own time off. */
 	public static final String USE = "timeclock";
@@ -68,10 +72,17 @@ public class TcSupport {
 	private final PracticeRoles practiceRoles;
 	private final PayRateRepository payRates;
 	private final RolePermissions rolePermissions;
+	private final PolicyResolver policies;
+	private final HolidayRepository holidays;
+	private final com.crm.crm_backend.timeclock.infrastructure.PayPeriodRepository payPeriods;
 
 	public TcSupport(TcSettingsRepository settingsRepo, MembershipRepository memberships, UserRepository users,
 			TimesheetRepository timesheets, PtoRequestRepository pto, PracticeRoles practiceRoles, PayRateRepository payRates,
-			RolePermissions rolePermissions) {
+			RolePermissions rolePermissions, PolicyResolver policies, HolidayRepository holidays,
+			com.crm.crm_backend.timeclock.infrastructure.PayPeriodRepository payPeriods) {
+		this.payPeriods = payPeriods;
+		this.policies = policies;
+		this.holidays = holidays;
 		this.practiceRoles = practiceRoles;
 		this.payRates = payRates;
 		this.rolePermissions = rolePermissions;
@@ -149,7 +160,8 @@ public class TcSupport {
 
 	public static TimeCalc.Rules rules(TcSettings s) {
 		return new TimeCalc.Rules(zone(s), DayOfWeek.valueOf(s.getWeekStart()), minutes(s.getDailyOtHours()),
-				minutes(s.getWeeklyOtHours()), s.getRoundingMinutes(), s.getRestBreakMinutes(), s.isRestBreakPaid());
+				minutes(s.getWeeklyOtHours()), s.getRoundingMinutes(), s.getRestBreakMinutes(), s.isRestBreakPaid(),
+				minutes(s.getDailyDtHours()));
 	}
 
 	/** The practice's rules for one person: no overtime for overtime-exempt (salaried) people. */
@@ -201,8 +213,49 @@ public class TcSupport {
 
 	/* ── People ─────────────────────────────────────────────────────── */
 
-	/** Practice members by user id, sorted by name. */
+	@Override
+	public boolean tracksOwnTime(UUID organizationId, String role) {
+		return tracksTime(organizationId, role);
+	}
+
+	/**
+	 * People who track time, by user id, sorted by name: everyone, except owners when the practice turned
+	 * "owner tracks time" off. Use for schedules, timesheets, payroll, attendance and pickers.
+	 */
 	public Map<UUID, Member> members(UUID org) {
+		if (settings(org).isOwnerTracksTime()) {
+			return allMembers(org);
+		}
+		Map<UUID, Member> out = new LinkedHashMap<>(allMembers(org));
+		out.values().removeIf(m -> OWNER.equals(m.role()));
+		return out;
+	}
+
+	/** Does someone with this role track their own time? */
+	public boolean tracksTime(UUID org, String role) {
+		return !OWNER.equalsIgnoreCase(role) || settings(org).isOwnerTracksTime();
+	}
+
+	/** Clocking in, asking for time off, submitting a timesheet: only for people who track time. */
+	public void requireTracksTime(UserPrincipal p) {
+		require(p);
+		if (!tracksTime(org(p), p.role())) {
+			throw ApiException.forbidden("Owners don't track their own time here. To clock in yourself, turn on "
+					+ "\"Owners track their own time\" in Time Clock settings.");
+		}
+	}
+
+	/** Shifts, entries and time off can only be given to someone who tracks time. */
+	public void requireTracked(UUID org, UUID userId) {
+		Member m = member(org, userId);
+		if (!tracksTime(org, m.role())) {
+			throw ApiException.badRequest(m.name() + " is an owner and doesn't track time. Turn on \"Owners track their own time\" in "
+					+ "Time Clock settings first.");
+		}
+	}
+
+	/** Every practice member by user id, sorted by name (for showing names on old records). */
+	public Map<UUID, Member> allMembers(UUID org) {
 		List<Membership> list = memberships.findByOrganizationId(org);
 		Map<String, String> names = practiceRoles.labels(org);
 		Map<UUID, User> byId = users.findAllById(list.stream().map(Membership::getUserId).toList()).stream()
@@ -236,6 +289,11 @@ public class TcSupport {
 	/* ── Locks ──────────────────────────────────────────────────────── */
 
 	/** Approval status of the pay period that contains {@code day} for this person. */
+	/** True when the pay period holding {@code day} was closed for payroll. */
+	public boolean periodClosed(UUID org, LocalDate day) {
+		return payPeriods.existsByOrganizationIdAndPeriodStartLessThanEqualAndPeriodEndGreaterThanEqual(org, day, day);
+	}
+
 	public String statusOn(UUID org, UUID userId, LocalDate day) {
 		return timesheets.findByOrganizationIdAndUserIdAndPeriodStartLessThanEqualAndPeriodEndGreaterThanEqual(org, userId, day, day)
 				.stream().map(Timesheet::getStatus).findFirst().orElse(Timesheet.OPEN);
@@ -246,6 +304,9 @@ public class TcSupport {
 	 * employee — managers may still correct a submitted timesheet before approving it).
 	 */
 	public void requireEditable(UUID org, UUID userId, LocalDate day, boolean admin) {
+		if (periodClosed(org, day)) {
+			throw ApiException.conflict("That pay period is closed and went to payroll. A manager has to reopen the period first.");
+		}
 		String status = statusOn(org, userId, day);
 		if (Timesheet.APPROVED.equals(status)) {
 			throw ApiException.conflict("That pay period is already approved. A manager has to reopen it before the time can change.");
@@ -260,18 +321,54 @@ public class TcSupport {
 	public record DayOff(long minutes, List<String> labels) {
 	}
 
-	/** Approved time off per day for one person in [from, to]. Hours are spread evenly over the request's days. */
+	/**
+	 * Approved time off per day for one person in [from, to], plus paid company holidays from their policy.
+	 * Hours are spread evenly over the request's days.
+	 */
 	public Map<LocalDate, DayOff> timeOff(UUID org, UUID userId, LocalDate from, LocalDate to) {
-		return timeOff(pto.findByOrganizationIdAndUserIdOrderByStartDateDesc(org, userId), from, to);
+		Map<LocalDate, DayOff> out = timeOff(pto.findByOrganizationIdAndUserIdOrderByStartDateDesc(org, userId), from, to);
+		List<Holiday> days = holidays.findByOrganizationIdAndHolidayDateBetweenOrderByHolidayDateAsc(org, from, to);
+		if (!days.isEmpty()) {
+			addHolidays(out, days, policies.resolve(org, userId));
+		}
+		return out;
 	}
 
-	/** Approved time off per person per day in [from, to]. */
+	/** Approved time off (and paid holidays) per person per day in [from, to]. */
 	public Map<UUID, Map<LocalDate, DayOff>> timeOffAll(UUID org, LocalDate from, LocalDate to) {
 		Map<UUID, List<PtoRequest>> byUser = pto.findByOrganizationIdOrderByStartDateDesc(org).stream()
 				.collect(Collectors.groupingBy(PtoRequest::getUserId));
 		Map<UUID, Map<LocalDate, DayOff>> out = new HashMap<>();
 		byUser.forEach((user, list) -> out.put(user, timeOff(list, from, to)));
+		List<Holiday> days = holidays.findByOrganizationIdAndHolidayDateBetweenOrderByHolidayDateAsc(org, from, to);
+		if (!days.isEmpty()) {
+			policies.resolveAll(org).forEach((user, r) -> {
+				Map<LocalDate, DayOff> mine = new HashMap<>(out.getOrDefault(user, Map.of()));
+				addHolidays(mine, days, r);
+				if (!mine.isEmpty()) {
+					out.put(user, mine);
+				}
+			});
+		}
 		return out;
+	}
+
+	/** Company holidays in [from, to]. */
+	public List<Holiday> holidays(UUID org, LocalDate from, LocalDate to) {
+		return holidays.findByOrganizationIdAndHolidayDateBetweenOrderByHolidayDateAsc(org, from, to);
+	}
+
+	private static void addHolidays(Map<LocalDate, DayOff> out, List<Holiday> days, PolicyResolver.Resolved r) {
+		for (Holiday h : days) {
+			long minutes = PolicyResolver.holidayMinutes(r, h.getHolidayDate());
+			if (r == null || r.policy() == null || (r.hireDate() != null && h.getHolidayDate().isBefore(r.hireDate()))) {
+				continue;
+			}
+			DayOff before = out.get(h.getHolidayDate());
+			List<String> labels = new ArrayList<>(before == null ? List.of() : before.labels());
+			labels.add("Holiday: " + h.getName());
+			out.put(h.getHolidayDate(), new DayOff((before == null ? 0 : before.minutes()) + minutes, labels));
+		}
 	}
 
 	private static Map<LocalDate, DayOff> timeOff(List<PtoRequest> requests, LocalDate from, LocalDate to) {
