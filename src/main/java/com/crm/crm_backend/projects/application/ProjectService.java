@@ -149,7 +149,7 @@ public class ProjectService {
 						a.getText(), a.getCreatedAt()))
 				.toList();
 		LocalDate today = support.today(org);
-		return new ProjectDetail(row(pr, role, list, ms, owner, today), statusViews(org), taskService.views(p, list),
+		return new ProjectDetail(row(pr, role, list, ms, owner, today), statusViews(org, pr.getId()), taskService.views(p, list),
 				parts.milestoneViews(ms, list, today), parts.memberViews(pr), historyViews);
 	}
 
@@ -547,7 +547,11 @@ public class ProjectService {
 	/* ── Statuses ───────────────────────────────────────────────────── */
 
 	List<StatusView> statusViews(UUID org) {
-		List<PmStatus> list = support.statuses(org);
+		return statusViews(org, null);
+	}
+
+	List<StatusView> statusViews(UUID org, UUID projectId) {
+		List<PmStatus> list = projectId == null ? support.statuses(org) : support.statusesForProject(org, projectId);
 		Map<UUID, Long> counts = tasks.findByStatusIdIn(list.stream().map(PmStatus::getId).toList()).stream()
 				.collect(Collectors.groupingBy(PmTask::getStatusId, Collectors.counting()));
 		return list.stream().map(s -> new StatusView(s.getId(), s.getName(), s.getTone(), s.getPosition(), s.isDone(),
@@ -558,6 +562,87 @@ public class ProjectService {
 	public List<StatusView> statuses(UserPrincipal p) {
 		support.require(p);
 		return statusViews(p.organizationId());
+	}
+
+	@Transactional
+	public List<StatusView> projectStatuses(UserPrincipal p, UUID projectId) {
+		support.require(p);
+		PmProject pr = access.project(p, projectId);
+		return statusViews(p.organizationId(), pr.getId());
+	}
+
+	/**
+	 * Replaces this project's board columns. Pass an empty list to clear custom statuses and fall back
+	 * to the practice defaults (open tasks keep their current status ids when possible).
+	 */
+	@Transactional
+	public List<StatusView> saveProjectStatuses(UserPrincipal p, UUID projectId, StatusesRequest r) {
+		support.require(p);
+		UUID org = p.organizationId();
+		PmProject pr = access.project(p, projectId);
+		access.require(p, pr, PmAccess.LEAD, "Only a project lead can change this project's statuses.");
+		List<StatusItem> items = r == null || r.statuses() == null ? List.of() : r.statuses();
+		List<PmStatus> existing = new ArrayList<>(statuses.findByProject(org, projectId));
+		if (items.isEmpty()) {
+			PmStatus fallback = support.firstOpen(org);
+			for (PmStatus gone : existing) {
+				tasks.moveStatus(gone.getId(), fallback.getId());
+				statuses.deleteById(gone.getId());
+			}
+			statuses.flush();
+			return statusViews(org, projectId);
+		}
+		if (items.size() < 2) {
+			throw ApiException.badRequest("Keep at least two statuses: one for open work and one for done.");
+		}
+		if (items.size() > MAX_STATUSES) {
+			throw ApiException.badRequest("You can have up to " + MAX_STATUSES + " statuses.");
+		}
+		Set<String> seen = new HashSet<>();
+		for (StatusItem i : items) {
+			String name = PmSupport.required(i.name(), 40, "A status name");
+			if (!seen.add(name.toLowerCase(Locale.ROOT))) {
+				throw ApiException.badRequest("Two statuses are both called \"" + name + "\". Give each one its own name.");
+			}
+		}
+		if (items.stream().noneMatch(i -> Boolean.TRUE.equals(i.done()))) {
+			throw ApiException.badRequest("Mark at least one status as done, so finished tasks have somewhere to go.");
+		}
+		if (items.stream().allMatch(i -> Boolean.TRUE.equals(i.done()))) {
+			throw ApiException.badRequest("Keep at least one status for work that isn't done yet.");
+		}
+		Map<UUID, PmStatus> byId = existing.stream().collect(Collectors.toMap(PmStatus::getId, Function.identity()));
+		List<PmStatus> kept = new ArrayList<>();
+		for (int i = 0; i < items.size(); i++) {
+			StatusItem item = items.get(i);
+			PmStatus s = item.id() != null ? byId.get(item.id()) : null;
+			if (item.id() != null && s == null) {
+				throw ApiException.badRequest("A status was changed by someone else. Reload the page and try again.");
+			}
+			if (s == null) {
+				s = new PmStatus();
+				s.setOrganizationId(org);
+				s.setProjectId(projectId);
+			}
+			s.setName(PmSupport.clean(item.name(), 40));
+			String tone = item.tone() == null ? "gray" : item.tone().trim().toLowerCase(Locale.ROOT);
+			s.setTone(PmSupport.TONES.contains(tone) ? tone : "gray");
+			s.setDone(Boolean.TRUE.equals(item.done()));
+			s.setPosition(i);
+			kept.add(statuses.save(s));
+		}
+		Set<UUID> keptIds = kept.stream().map(PmStatus::getId).collect(Collectors.toSet());
+		PmStatus firstOpen = kept.stream().filter(s -> !s.isDone()).findFirst().orElseThrow();
+		PmStatus firstDone = kept.stream().filter(PmStatus::isDone).findFirst().orElseThrow();
+		statuses.flush();
+		for (PmStatus gone : existing) {
+			if (!keptIds.contains(gone.getId())) {
+				tasks.moveStatus(gone.getId(), gone.isDone() ? firstDone.getId() : firstOpen.getId());
+				statuses.deleteById(gone.getId());
+			}
+		}
+		statuses.flush();
+		return statusViews(org, projectId);
 	}
 
 	/**
@@ -603,6 +688,7 @@ public class ProjectService {
 			} else {
 				s = new PmStatus();
 				s.setOrganizationId(org);
+				s.setProjectId(null);
 			}
 			boolean done = Boolean.TRUE.equals(item.done());
 			if (s.getId() != null && s.isDone() != done) {
@@ -613,6 +699,7 @@ public class ProjectService {
 			s.setTone(PmSupport.TONES.contains(tone) ? tone : "gray");
 			s.setDone(done);
 			s.setPosition(i);
+			s.setProjectId(null);
 			kept.add(statuses.save(s));
 		}
 		Set<UUID> keptIds = kept.stream().map(PmStatus::getId).collect(Collectors.toSet());
@@ -642,13 +729,19 @@ public class ProjectService {
 	public SettingsView settings(UserPrincipal p) {
 		support.require(p);
 		PmSettings s = support.settings(p.organizationId());
-		return new SettingsView(s.getTimezone(), s.isReminders(), s.getDueSoonDays(), s.isEmailAlerts(), support.isAdmin(p));
+		String autoName = s.getAutoProjectId() == null ? null
+				: projects.findById(s.getAutoProjectId()).map(PmProject::getName).orElse(null);
+		return new SettingsView(s.getTimezone(), s.isReminders(), s.getDueSoonDays(), s.isEmailAlerts(), s.isTextAlerts(),
+				s.isAutoFromCrm(), s.isAutoFromOps(), s.getAutoProjectId(), autoName, s.getDefaultHourlyCents(),
+				s.isDailySummaryEmail(), s.getDailySummaryHour(), s.isAiTaskSummaries(), s.isAiDeadlineWarnings(),
+				support.isAdmin(p));
 	}
 
 	@Transactional
 	public SettingsView saveSettings(UserPrincipal p, SettingsRequest r) {
 		support.requireAdmin(p);
-		PmSettings s = support.settings(p.organizationId());
+		UUID org = p.organizationId();
+		PmSettings s = support.settings(org);
 		if (r.timezone() != null) {
 			try {
 				s.setTimezone(ZoneId.of(r.timezone().trim()).getId());
@@ -667,6 +760,44 @@ public class ProjectService {
 		}
 		if (r.emailAlerts() != null) {
 			s.setEmailAlerts(r.emailAlerts());
+		}
+		if (r.textAlerts() != null) {
+			s.setTextAlerts(r.textAlerts());
+		}
+		if (r.autoFromCrm() != null) {
+			s.setAutoFromCrm(r.autoFromCrm());
+		}
+		if (r.autoFromOps() != null) {
+			s.setAutoFromOps(r.autoFromOps());
+		}
+		if (r.autoProjectId() != null) {
+			PmProject pr = projects.findByIdAndOrganizationId(r.autoProjectId(), org)
+					.orElseThrow(() -> ApiException.badRequest("Pick a project that exists in this practice."));
+			if (pr.isArchived()) {
+				throw ApiException.badRequest("Pick an active project for automatic tasks.");
+			}
+			s.setAutoProjectId(pr.getId());
+		}
+		if (r.defaultHourlyCents() != null) {
+			if (r.defaultHourlyCents() < 0 || r.defaultHourlyCents() > 10_000_00) {
+				throw ApiException.badRequest("Hourly rate must be between $0 and $10,000.");
+			}
+			s.setDefaultHourlyCents(r.defaultHourlyCents() == 0 ? null : r.defaultHourlyCents());
+		}
+		if (r.dailySummaryEmail() != null) {
+			s.setDailySummaryEmail(r.dailySummaryEmail());
+		}
+		if (r.dailySummaryHour() != null) {
+			if (r.dailySummaryHour() < 0 || r.dailySummaryHour() > 23) {
+				throw ApiException.badRequest("Daily summary hour must be between 0 and 23.");
+			}
+			s.setDailySummaryHour(r.dailySummaryHour());
+		}
+		if (r.aiTaskSummaries() != null) {
+			s.setAiTaskSummaries(r.aiTaskSummaries());
+		}
+		if (r.aiDeadlineWarnings() != null) {
+			s.setAiDeadlineWarnings(r.aiDeadlineWarnings());
 		}
 		settingsRepo.save(s);
 		return settings(p);

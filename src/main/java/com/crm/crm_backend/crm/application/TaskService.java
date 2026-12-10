@@ -35,10 +35,14 @@ public class TaskService {
 	private final PatientRepository patientRepository;
 	private final CrmSupport support;
 
-	public TaskService(CrmTaskRepository repository, PatientRepository patientRepository, CrmSupport support) {
+	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto;
+
+	public TaskService(CrmTaskRepository repository, PatientRepository patientRepository, CrmSupport support,
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto) {
 		this.repository = repository;
 		this.patientRepository = patientRepository;
 		this.support = support;
+		this.pmAuto = pmAuto;
 	}
 
 	@Transactional(readOnly = true)
@@ -209,6 +213,13 @@ public class TaskService {
 		}
 		CrmTask saved = repository.save(task);
 		syncFollowUp(patientId);
+		try {
+			String label = patientId == null ? null : patientRepository.findById(patientId).map(Patient::getFullName).orElse("Linked patient");
+			pmAuto.ifAvailable(auto -> auto.fromCrmFollowUp(support.orgId(), saved.getId(), patientId, label,
+					saved.getTitle(), dueAt, saved.getAssignedUserId()));
+		} catch (RuntimeException ignored) {
+			// Projects auto-create must never break CRM follow-ups.
+		}
 		return saved;
 	}
 

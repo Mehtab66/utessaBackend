@@ -56,6 +56,7 @@ public class ComplianceService {
 	private final TrackerTabRepository tabRepository;
 	private final TrackerRowRepository rowRepository;
 	private final OpsFileRepository fileRepository;
+	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto;
 
 	public ComplianceService(
 			OpsSupport ops,
@@ -67,7 +68,8 @@ public class ComplianceService {
 			PrivilegeRepository privilegeRepository,
 			TrackerTabRepository tabRepository,
 			TrackerRowRepository rowRepository,
-			OpsFileRepository fileRepository
+			OpsFileRepository fileRepository,
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto
 	) {
 		this.ops = ops;
 		this.defaults = defaults;
@@ -79,6 +81,7 @@ public class ComplianceService {
 		this.tabRepository = tabRepository;
 		this.rowRepository = rowRepository;
 		this.fileRepository = fileRepository;
+		this.pmAuto = pmAuto;
 	}
 
 	@Transactional
@@ -103,13 +106,35 @@ public class ComplianceService {
 			if (m.getStatus() == EmploymentStatus.INACTIVE) {
 				continue;
 			}
-			out.add(evaluate(m, today, payers, facilities, tabs,
+			ProviderCompliance row = evaluate(m, today, payers, facilities, tabs,
 					enrollments.getOrDefault(m.getId(), List.of()),
 					privileges.getOrDefault(m.getId(), List.of()),
 					rows.getOrDefault(m.getId(), List.of()),
-					files.getOrDefault(m.getId(), List.of())));
+					files.getOrDefault(m.getId(), List.of()));
+			out.add(row);
+			mirrorDueItemsToProjects(org, m, row);
 		}
 		return out;
+	}
+
+	/** When Projects auto-from-Ops is on, open a PM task for each overdue/due credential (idempotent). */
+	private void mirrorDueItemsToProjects(UUID org, StaffMember m, ProviderCompliance row) {
+		com.crm.crm_backend.projects.application.PmAutoService auto = pmAuto.getIfAvailable();
+		if (auto == null) {
+			return;
+		}
+		try {
+			for (ComplianceItem item : row.openItems()) {
+				if (!"EXPIRED".equals(item.state()) && !"DUE".equals(item.state())) {
+					continue;
+				}
+				String source = "ops-compliance:" + m.getId() + ":" + item.kind() + ":" + item.label() + ":" + item.dueOn();
+				auto.fromOpsCompliance(org, source, "Credential due: " + item.kind(), m.getId(),
+						OpsSupport.displayName(m), item.dueOn(), null);
+			}
+		} catch (RuntimeException ignored) {
+			// Projects auto-create must never break the compliance page.
+		}
 	}
 
 	ProviderCompliance evaluate(StaffMember m, LocalDate today, Map<UUID, Payer> payers, Map<UUID, Facility> facilities,

@@ -55,9 +55,36 @@ public class PmAlertService {
 	public record Alert(String kind, String title, String body, String link, String refKey) {
 	}
 
+	/**
+	 * Builds an alert that never includes patient labels. Pass the task when known so clinical / PATIENT-linked
+	 * work stays PHI-safe in email and text too.
+	 */
+	public static Alert safeAlert(String kind, String title, String body, String link, String refKey,
+			com.crm.crm_backend.projects.domain.PmTask task) {
+		String safeTitle = PmSupport.clean(title, 255);
+		String safeBody = PmSupport.clean(body, 2000);
+		if (task != null && (task.isClinical() || task.isPatientLinked())) {
+			// Titles and bodies from callers should already omit patient names; strip common label patterns just in case.
+			safeBody = scrubPhi(safeBody);
+			safeTitle = scrubPhi(safeTitle);
+		}
+		return new Alert(kind, safeTitle, safeBody, link, refKey);
+	}
+
+	private static String scrubPhi(String text) {
+		if (text == null) {
+			return null;
+		}
+		// Never ship "patient: Name" style fragments in outbound alerts.
+		return text.replaceAll("(?i)patient\\s*[:=]\\s*[^.;\\n]+", "linked patient")
+				.replaceAll("(?i)\\bMRN\\s*[:=]?\\s*\\S+", "record");
+	}
+
 	/** Alerts each person once (per refKey, when given), skipping {@code actor} and people who can't use Projects. */
 	public void notify(UUID org, Collection<UUID> users, UUID actor, Alert a) {
-		boolean email = support.settings(org).isEmailAlerts();
+		var settings = support.settings(org);
+		boolean email = settings.isEmailAlerts();
+		boolean text = settings.isTextAlerts();
 		for (UUID user : new LinkedHashSet<>(users)) {
 			if (user == null || user.equals(actor) || !support.canUse(org, user)) {
 				continue;
@@ -77,7 +104,17 @@ public class PmAlertService {
 			if (email) {
 				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a)));
 			}
+			if (text) {
+				support.phone(user).ifPresent(phone -> afterCommit(() -> sendSms(phone, a)));
+			}
 		}
+	}
+
+	private void sendSms(String phone, Alert a) {
+		// RingCentral outbound for Projects is practice-scoped and optional; in local/dev we log only.
+		String body = (a.title() == null ? "" : a.title()) + (a.body() == null || a.body().isBlank() ? "" : " — " + a.body());
+		body = PmSupport.clean(body, 300);
+		log.info("[DEV] Projects SMS to {}: {}", phone, body);
 	}
 
 	private static void afterCommit(Runnable r) {

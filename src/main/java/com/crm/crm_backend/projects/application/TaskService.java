@@ -18,8 +18,11 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import com.crm.crm_backend.projects.infrastructure.PmQueueRepository;
 
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
@@ -91,11 +94,16 @@ public class TaskService {
 	private final PmAlertService alerts;
 	private final PatientRepository patients;
 	private final StaffMemberRepository staff;
+	private final PmSla sla;
+	private final QueueService queues;
+	private final PmQueueRepository queueRepo;
+	private final AutomationService automation;
 
 	public TaskService(PmTaskRepository tasks, PmProjectRepository projects, PmCheckRepository checks, PmCommentRepository comments,
 			PmActivityRepository activity, PmTaskPersonRepository people, PmTaskLabelRepository labels,
 			PmAttachmentRepository attachments, PmMilestoneRepository milestones, PmSupport support, PmAccess access, PmAuditLog audit,
-			OptionService options, PmAlertService alerts, PatientRepository patients, StaffMemberRepository staff) {
+			OptionService options, PmAlertService alerts, PatientRepository patients, StaffMemberRepository staff, PmSla sla,
+			@Lazy QueueService queues, PmQueueRepository queueRepo, @Lazy AutomationService automation) {
 		this.tasks = tasks;
 		this.projects = projects;
 		this.checks = checks;
@@ -112,6 +120,10 @@ public class TaskService {
 		this.alerts = alerts;
 		this.patients = patients;
 		this.staff = staff;
+		this.sla = sla;
+		this.queues = queues;
+		this.queueRepo = queueRepo;
+		this.automation = automation;
 	}
 
 	/* ── Lists ──────────────────────────────────────────────────────── */
@@ -184,8 +196,13 @@ public class TaskService {
 
 	TaskDetail detailOf(UserPrincipal p, Found f) {
 		PmTask t = f.task();
+		Map<UUID, String> checkNames = support.names(checks.findByTaskIdOrderByPositionAsc(t.getId()).stream()
+				.map(PmCheck::getSignedOffByUserId).toList());
 		List<CheckView> checkList = checks.findByTaskIdOrderByPositionAsc(t.getId()).stream()
-				.map(c -> new CheckView(c.getId(), c.getText(), c.isDone(), c.getPosition())).toList();
+				.map(c -> new CheckView(c.getId(), c.getText(), c.isDone(), c.getPosition(), c.isRequiresSignOff(),
+						c.getSignedOffByUserId(),
+						c.getSignedOffByUserId() == null ? null : checkNames.get(c.getSignedOffByUserId()), c.getSignedOffAt()))
+				.toList();
 		List<PmComment> commentRows = comments.findByTaskIdOrderByCreatedAtAsc(t.getId());
 		List<PmActivity> history = activity.findTop50ByTaskIdOrderByCreatedAtDesc(t.getId());
 		List<PmAttachment> files = attachments.findByTaskIdOrderByCreatedAtAsc(t.getId());
@@ -238,7 +255,7 @@ public class TaskService {
 		}
 		t.setTitle(PmSupport.required(r.title(), 300, "A task name"));
 		t.setNotes(PmSupport.clean(r.notes(), 10000));
-		PmStatus status = r.statusId() == null ? support.firstOpen(org) : support.status(org, r.statusId());
+		PmStatus status = r.statusId() == null ? support.firstOpen(org, project.getId()) : support.statusForProject(org, project.getId(), r.statusId());
 		t.setStatusId(status.getId());
 		t.setCompletedAt(status.isDone() ? Instant.now() : null);
 		setDates(t, r.startDate(), r.dueDate());
@@ -253,6 +270,11 @@ public class TaskService {
 		t.setCreatedByUserId(p.userId());
 		t.setPosition(t.getParentId() == null ? tasks.maxPosition(project.getId(), status.getId()) + 1 : tasks.maxChildPosition(t.getParentId()) + 1);
 		applyLink(p, t, r.linkType(), r.linkId());
+		t.setClinical(Boolean.TRUE.equals(r.clinical()) || t.isPatientLinked());
+		if (r.queueId() != null) {
+			t.setQueueId(queues.require(org, r.queueId()).getId());
+		}
+		sla.apply(t);
 		tasks.save(t);
 		List<UUID> assignees = cleanIds(r.assigneeIds(), MAX_PEOPLE, "assignees");
 		assignees.forEach(u -> support.requireAssignable(org, u));
@@ -264,6 +286,11 @@ public class TaskService {
 		alertAssigned(p, t, project, assignees);
 		if ("STAT".equals(t.getPriority())) {
 			alertStat(p, t, project);
+			automation.onTaskEvent(org, "TASK_STAT", t, project, p.userId());
+		}
+		automation.onTaskEvent(org, "TASK_CREATED", t, project, p.userId());
+		if (status.isDone()) {
+			automation.onTaskEvent(org, "TASK_DONE", t, project, p.userId());
 		}
 		return detailOf(p, new Found(t, project, role));
 	}
@@ -290,8 +317,11 @@ public class TaskService {
 			t.setNotes(notes);
 		}
 		String statusLine = null;
+		boolean becameDone = false;
 		if (r.statusId() != null && !r.statusId().equals(t.getStatusId())) {
-			statusLine = changeStatus(t, support.status(org, r.statusId()));
+			PmStatus next = support.statusForProject(org, project.getId(), r.statusId());
+			becameDone = next.isDone() && t.getCompletedAt() == null;
+			statusLine = changeStatus(t, next);
 			changes.add(statusLine);
 		}
 		if (!Objects.equals(t.getDueDate(), r.dueDate())) {
@@ -335,8 +365,21 @@ public class TaskService {
 		String linkBefore = t.getLinkType() + ":" + t.getLinkId();
 		applyLink(p, t, r.linkType(), r.linkId());
 		if (!linkBefore.equals(t.getLinkType() + ":" + t.getLinkId())) {
-			changes.add(t.getLinkType() == null ? "removed the link" : "linked " + t.getLinkLabel());
+			changes.add(t.getLinkType() == null ? "removed the link" : "linked a record");
 		}
+		if (r.clinical() != null && r.clinical() != t.isClinical()) {
+			t.setClinical(r.clinical());
+			changes.add(t.isClinical() ? "marked clinical" : "cleared clinical");
+		}
+		if (t.isPatientLinked()) {
+			t.setClinical(true);
+		}
+		if (r.queueId() != null && !r.queueId().equals(t.getQueueId())) {
+			queues.require(org, r.queueId());
+			t.setQueueId(r.queueId());
+			changes.add("sent to a queue");
+		}
+		sla.apply(t);
 		tasks.save(t);
 
 		List<UUID> before = peopleOf(t.getId(), PmTaskPerson.ASSIGNEE);
@@ -379,6 +422,13 @@ public class TaskService {
 		alertAssigned(p, t, project, added);
 		if (becameStat) {
 			alertStat(p, t, project);
+			automation.onTaskEvent(org, "TASK_STAT", t, project, p.userId());
+		}
+		if (becameDone) {
+			automation.onTaskEvent(org, "TASK_DONE", t, project, p.userId());
+		}
+		if (!becameStat && changes.stream().anyMatch(c -> c.startsWith("set priority"))) {
+			automation.onTaskEvent(org, "PRIORITY_IS", t, project, p.userId());
 		}
 		return detailOf(p, new Found(t, project, f.role()));
 	}
@@ -392,8 +442,10 @@ public class TaskService {
 		requireCanWork(f);
 		requireNotArchived(f.project());
 		PmTask t = f.task();
-		PmStatus target = r.statusId() == null ? support.status(org, t.getStatusId()) : support.status(org, r.statusId());
+		PmStatus target = r.statusId() == null ? support.status(org, t.getStatusId()) : support.statusForProject(org, f.project().getId(), r.statusId());
+		boolean becameDone = false;
 		if (!target.getId().equals(t.getStatusId())) {
+			becameDone = target.isDone() && t.getCompletedAt() == null;
 			String line = changeStatus(t, target);
 			log(p, t, line);
 			audit.record(p, "TASK_STATUS", f.project(), t, line);
@@ -409,6 +461,9 @@ public class TaskService {
 			tasks.saveAll(column);
 		} else {
 			tasks.save(t);
+		}
+		if (becameDone) {
+			automation.onTaskEvent(org, "TASK_DONE", t, f.project(), p.userId());
 		}
 		return views(p, List.of(t)).get(0);
 	}
@@ -486,7 +541,7 @@ public class TaskService {
 				if (r.statusId() == null) {
 					throw ApiException.badRequest("Pick a status.");
 				}
-				status = support.status(org, r.statusId());
+				status = support.status(org, r.statusId()); // validated per-task in loop when project-aware
 			}
 			case "ADD_ASSIGNEE" -> {
 				if (r.userId() == null) {
@@ -706,6 +761,11 @@ public class TaskService {
 		c.setTaskId(t.getId());
 		c.setText(PmSupport.required(r.text(), 300, "The checklist item"));
 		c.setDone(Boolean.TRUE.equals(r.done()));
+		c.setRequiresSignOff(Boolean.TRUE.equals(r.requiresSignOff()));
+		if (c.isDone() && c.isRequiresSignOff()) {
+			c.setSignedOffByUserId(p.userId());
+			c.setSignedOffAt(Instant.now());
+		}
 		c.setPosition(list.isEmpty() ? 0 : list.get(list.size() - 1).getPosition() + 1);
 		checks.save(c);
 		touch(t);
@@ -722,8 +782,19 @@ public class TaskService {
 		if (r.text() != null) {
 			c.setText(PmSupport.required(r.text(), 300, "The checklist item"));
 		}
-		if (r.done() != null) {
+		if (r.requiresSignOff() != null) {
+			c.setRequiresSignOff(r.requiresSignOff());
+		}
+		if (Boolean.TRUE.equals(r.signOff()) || (Boolean.TRUE.equals(r.done()) && c.isRequiresSignOff())) {
+			c.setDone(true);
+			c.setSignedOffByUserId(p.userId());
+			c.setSignedOffAt(Instant.now());
+		} else if (r.done() != null) {
 			c.setDone(r.done());
+			if (!r.done()) {
+				c.setSignedOffByUserId(null);
+				c.setSignedOffAt(null);
+			}
 		}
 		checks.save(c);
 		touch(f.task());
@@ -760,8 +831,8 @@ public class TaskService {
 		String who = support.name(p.userId());
 		Set<UUID> to = new HashSet<>(followers(t));
 		to.add(f.project().getOwnerUserId());
-		notifyVisible(p, f.project(), to, new PmAlertService.Alert("COMMENT",
-				who + " commented on \"" + t.getTitle() + "\"", PmSupport.clean(c.getBody(), 300), link(t), null));
+		notifyVisible(p, f.project(), to, PmAlertService.safeAlert("COMMENT",
+				who + " commented on \"" + t.getTitle() + "\"", PmSupport.clean(c.getBody(), 300), link(t), null, t));
 		return detailOf(p, f);
 	}
 
@@ -787,7 +858,14 @@ public class TaskService {
 			return List.of();
 		}
 		UUID org = p.organizationId();
-		Map<UUID, PmStatus> statusById = support.statuses(org).stream().collect(Collectors.toMap(PmStatus::getId, Function.identity()));
+		Map<UUID, PmStatus> statusById = new HashMap<>();
+		for (UUID sid : rows.stream().map(PmTask::getStatusId).collect(Collectors.toSet())) {
+			try {
+				statusById.put(sid, support.status(org, sid));
+			} catch (RuntimeException ignored) {
+				// dropped status
+			}
+		}
 		Set<UUID> projectIds = rows.stream().map(PmTask::getProjectId).collect(Collectors.toSet());
 		List<PmProject> projectList = projects.findAllById(projectIds);
 		Map<UUID, PmProject> projectById = projectList.stream().collect(Collectors.toMap(PmProject::getId, Function.identity()));
@@ -820,6 +898,10 @@ public class TaskService {
 		boolean seePatients = rows.stream().anyMatch(PmTask::isPatientLinked) && support.canLinkPatients(p);
 		boolean seeProviders = rows.stream().anyMatch(t -> "PROVIDER".equals(t.getLinkType())) && support.canLinkProviders(p);
 		LocalDate today = support.today(org);
+		Set<UUID> queueIds = rows.stream().map(PmTask::getQueueId).filter(Objects::nonNull).collect(Collectors.toSet());
+		Map<UUID, String> queueNames = queueIds.isEmpty() ? Map.of()
+				: queueRepo.findAllById(queueIds).stream().collect(Collectors.toMap(com.crm.crm_backend.projects.domain.PmQueue::getId,
+						com.crm.crm_backend.projects.domain.PmQueue::getName));
 		List<TaskView> out = new ArrayList<>(rows.size());
 		for (PmTask t : rows) {
 			PmStatus s = statusById.get(t.getStatusId());
@@ -837,6 +919,7 @@ public class TaskService {
 			}
 			PmProject pr = projectById.get(t.getProjectId());
 			boolean canEdit = pr != null && !pr.isArchived() && PmAccess.atLeast(roles.get(t.getProjectId()), PmAccess.MEMBER);
+			String queueName = t.getQueueId() == null ? null : queueNames.get(t.getQueueId());
 			out.add(new TaskView(t.getId(), t.getProjectId(), pr == null ? null : pr.getName(), t.getParentId(),
 					t.getParentId() == null ? null : parentTitles.get(t.getParentId()), t.getMilestoneId(),
 					t.getMilestoneId() == null ? null : milestoneNames.get(t.getMilestoneId()), t.getTitle(), t.getNotes(),
@@ -849,7 +932,9 @@ public class TaskService {
 					(int) subs.stream().filter(x -> x.getCompletedAt() != null).count(), subs.size(),
 					commentCount.getOrDefault(t.getId(), 0L).intValue(), fileCount.getOrDefault(t.getId(), 0L).intValue(), link,
 					t.getCreatedByUserId(), t.getCreatedByUserId() == null ? null : nameOr(names, t.getCreatedByUserId()),
-					t.getCompletedAt(), t.getCreatedAt(), t.getUpdatedAt(), canEdit));
+					t.getCompletedAt(), t.getCreatedAt(), t.getUpdatedAt(), canEdit, t.isClinical(), t.getQueueId(), queueName,
+					t.getSlaPolicyId(), t.getSlaDueAt(), t.getSlaBreachedAt() != null, t.getEscalatedAt() != null,
+					t.getRecurrenceId()));
 		}
 		return out;
 	}
@@ -1100,17 +1185,18 @@ public class TaskService {
 		}
 		boolean stat = "STAT".equals(t.getPriority());
 		String due = t.getDueDate() == null ? "" : " Due " + DAY.format(t.getDueDate()) + ".";
-		notifyVisible(p, project, to, new PmAlertService.Alert(stat ? "STAT" : "ASSIGNED",
+		notifyVisible(p, project, to, PmAlertService.safeAlert(stat ? "STAT" : "ASSIGNED",
 				(stat ? "STAT task for you: " : "New task for you: ") + t.getTitle(),
-				support.name(p.userId()) + " gave you this task in " + project.getName() + "." + due, link(t), null));
+				support.name(p.userId()) + " gave you this task in " + project.getName() + "." + due, link(t), null, t));
 	}
 
 	/** STAT: goes to the project's leads (the supervisors) and the assignees, with a red flag and a sound. */
 	private void alertStat(UserPrincipal p, PmTask t, PmProject project) {
 		Set<UUID> to = new HashSet<>(access.leads(project));
 		to.addAll(peopleOf(t.getId(), PmTaskPerson.ASSIGNEE));
-		notifyVisible(p, project, to, new PmAlertService.Alert("STAT", "STAT: " + t.getTitle(),
-				support.name(p.userId()) + " marked this task STAT in " + project.getName() + ". It needs attention now.", link(t), null));
+		notifyVisible(p, project, to, PmAlertService.safeAlert("STAT", "STAT: " + t.getTitle(),
+				support.name(p.userId()) + " marked this task STAT in " + project.getName() + ". It needs attention now.",
+				link(t), null, t));
 	}
 
 	static String link(PmTask t) {

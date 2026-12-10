@@ -25,8 +25,7 @@ import com.crm.crm_backend.projects.infrastructure.PmProjectRepository;
 import com.crm.crm_backend.projects.infrastructure.PmTaskRepository;
 
 /**
- * Reminders for every practice that uses Projects: "due soon" and "overdue" alerts to the person each
- * open task is given to. Each alert is sent once per task and due date, so moving the date sends a new one.
+ * Reminders and Phase 2 healthcare jobs for every practice that uses Projects.
  */
 @Configuration
 @EnableScheduling
@@ -41,17 +40,24 @@ public class ProjectJobs {
 	private final PmAlertService alerts;
 	private final TaskService taskService;
 	private final TrashService trash;
+	private final HealthcareOpsService healthcare;
+	private final AutomationService automation;
+	private final PmAiService ai;
 	private final TransactionTemplate tx;
 	private final AtomicBoolean running = new AtomicBoolean(false);
 
 	public ProjectJobs(PmTaskRepository tasks, PmProjectRepository projects, PmSupport support, PmAlertService alerts,
-			TaskService taskService, TrashService trash, TransactionTemplate tx) {
+			TaskService taskService, TrashService trash, HealthcareOpsService healthcare, AutomationService automation,
+			PmAiService ai, TransactionTemplate tx) {
 		this.tasks = tasks;
 		this.projects = projects;
 		this.support = support;
 		this.alerts = alerts;
 		this.taskService = taskService;
 		this.trash = trash;
+		this.healthcare = healthcare;
+		this.automation = automation;
+		this.ai = ai;
 		this.tx = tx;
 	}
 
@@ -81,6 +87,32 @@ public class ProjectJobs {
 					log.warn("Projects reminders failed for practice {}: {}", org, ex.getMessage());
 				}
 			}
+			tx.executeWithoutResult(s -> {
+				try {
+					healthcare.runSlaForAll();
+				} catch (RuntimeException ex) {
+					log.warn("Projects SLA job failed: {}", ex.getMessage());
+				}
+			});
+			tx.executeWithoutResult(s -> {
+				try {
+					LocalDate horizon = LocalDate.now().plusDays(1);
+					healthcare.spawnRecurrences(horizon);
+					healthcare.generateCompliance(horizon);
+					healthcare.ensureDailyRuns();
+				} catch (RuntimeException ex) {
+					log.warn("Projects healthcare jobs failed: {}", ex.getMessage());
+				}
+			});
+			tx.executeWithoutResult(s -> {
+				try {
+					automation.runOverdueRules();
+					automation.sendDailySummaries();
+					ai.scanDeadlineRisks();
+				} catch (RuntimeException ex) {
+					log.warn("Projects automation jobs failed: {}", ex.getMessage());
+				}
+			});
 		} finally {
 			running.set(false);
 		}
@@ -108,15 +140,15 @@ public class ProjectJobs {
 			}
 			String where = " in " + pr.getName();
 			if (t.getDueDate().isBefore(today)) {
-				alerts.notify(org, to, null, new PmAlertService.Alert("OVERDUE",
+				alerts.notify(org, to, null, PmAlertService.safeAlert("OVERDUE",
 						"Overdue: " + t.getTitle(), "This task" + where + " was due " + DAY.format(t.getDueDate()) + ".",
-						TaskService.link(t), "overdue:" + t.getId() + ":" + t.getDueDate()));
+						TaskService.link(t), "overdue:" + t.getId() + ":" + t.getDueDate(), t));
 			} else {
 				String when = t.getDueDate().equals(today) ? "today" : t.getDueDate().equals(today.plusDays(1)) ? "tomorrow"
 						: DAY.format(t.getDueDate());
-				alerts.notify(org, to, null, new PmAlertService.Alert("DUE_SOON",
+				alerts.notify(org, to, null, PmAlertService.safeAlert("DUE_SOON",
 						"Due " + when + ": " + t.getTitle(), "This task" + where + " is due " + when + ".",
-						TaskService.link(t), "due:" + t.getId() + ":" + t.getDueDate()));
+						TaskService.link(t), "due:" + t.getId() + ":" + t.getDueDate(), t));
 			}
 		}
 		return due.size();

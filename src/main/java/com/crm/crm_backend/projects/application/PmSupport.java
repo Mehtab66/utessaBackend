@@ -158,6 +158,10 @@ public class PmSupport {
 		return users.findById(userId).map(User::getEmail);
 	}
 
+	public Optional<String> phone(UUID userId) {
+		return users.findById(userId).map(User::getPhone).filter(p -> p != null && !p.isBlank());
+	}
+
 	/** A person a task or project can be given to: a member who can use Projects. */
 	public void requireAssignable(UUID org, UUID userId) {
 		if (userId == null) {
@@ -173,10 +177,10 @@ public class PmSupport {
 
 	/* ── Statuses ───────────────────────────────────────────────────── */
 
-	/** The practice's statuses in board order; the four defaults are created on first use. */
+	/** The practice's default statuses in board order; the four defaults are created on first use. */
 	@Transactional
 	public List<PmStatus> statuses(UUID org) {
-		List<PmStatus> list = statuses.findByOrganizationIdOrderByPositionAsc(org);
+		List<PmStatus> list = statuses.findPracticeDefaults(org);
 		if (!list.isEmpty()) {
 			return list;
 		}
@@ -186,6 +190,7 @@ public class PmSupport {
 		for (int i = 0; i < defaults.length; i++) {
 			PmStatus s = new PmStatus();
 			s.setOrganizationId(org);
+			s.setProjectId(null);
 			s.setName(defaults[i][0]);
 			s.setTone(defaults[i][1]);
 			s.setDone(Boolean.parseBoolean(defaults[i][2]));
@@ -195,9 +200,37 @@ public class PmSupport {
 		return created;
 	}
 
+	/**
+	 * Board columns for a project: its own statuses when customized, otherwise the practice defaults.
+	 */
+	@Transactional
+	public List<PmStatus> statusesForProject(UUID org, UUID projectId) {
+		List<PmStatus> own = statuses.findByProject(org, projectId);
+		return own.isEmpty() ? statuses(org) : own;
+	}
+
+	public boolean projectHasOwnStatuses(UUID org, UUID projectId) {
+		return !statuses.findByProject(org, projectId).isEmpty();
+	}
+
 	public PmStatus status(UUID org, UUID statusId) {
-		return statuses(org).stream().filter(s -> s.getId().equals(statusId)).findFirst()
+		return statuses.findByIdAndOrganizationId(statusId, org)
 				.orElseThrow(() -> ApiException.badRequest("That status doesn't exist any more. Reload the page."));
+	}
+
+	/** Status usable on a project board (own or practice default). */
+	public PmStatus statusForProject(UUID org, UUID projectId, UUID statusId) {
+		PmStatus s = status(org, statusId);
+		if (s.getProjectId() == null) {
+			if (projectHasOwnStatuses(org, projectId)) {
+				throw ApiException.badRequest("This project has its own statuses. Pick one of those.");
+			}
+			return s;
+		}
+		if (!projectId.equals(s.getProjectId())) {
+			throw ApiException.badRequest("That status belongs to another project.");
+		}
+		return s;
 	}
 
 	/** Where new tasks go: the first status that isn't "done". */
@@ -206,9 +239,19 @@ public class PmSupport {
 		return list.stream().filter(s -> !s.isDone()).findFirst().orElse(list.get(0));
 	}
 
+	public PmStatus firstOpen(UUID org, UUID projectId) {
+		List<PmStatus> list = statusesForProject(org, projectId);
+		return list.stream().filter(s -> !s.isDone()).findFirst().orElse(list.get(0));
+	}
+
 	/** Where finished tasks go when someone ticks "done": the first "done" status. */
 	public PmStatus firstDone(UUID org) {
 		List<PmStatus> list = statuses(org);
+		return list.stream().filter(PmStatus::isDone).findFirst().orElse(list.get(list.size() - 1));
+	}
+
+	public PmStatus firstDone(UUID org, UUID projectId) {
+		List<PmStatus> list = statusesForProject(org, projectId);
 		return list.stream().filter(PmStatus::isDone).findFirst().orElse(list.get(list.size() - 1));
 	}
 

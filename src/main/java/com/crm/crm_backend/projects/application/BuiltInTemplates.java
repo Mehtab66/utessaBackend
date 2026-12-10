@@ -57,7 +57,39 @@ final class BuiltInTemplates {
 							t("Review policies and collect sign-offs", 7, 30, "NORMAL"),
 							t("Check licenses and credentials", 7, 21, "HIGH"),
 							t("Fire and safety check", 14, 30, "LOW"),
-							t("Write the summary for the owner", 30, 35, "NORMAL"))));
+							t("Write the summary for the owner", 30, 35, "NORMAL"))),
+			new TemplateView(PREFIX + "hipaa-breach-response", "HIPAA breach response",
+					"Contain, investigate and report a suspected privacy incident — without patient names in alerts.", true, List.of(
+							t("Contain and secure the source", 0, 0, "STAT", "Stop further disclosure", "Preserve evidence"),
+							t("Notify privacy officer / owner", 0, 0, "STAT"),
+							t("Document what happened (no PHI in task titles)", 0, 1, "HIGH"),
+							t("Assess risk of harm", 0, 2, "HIGH"),
+							t("Decide if notice is required", 1, 3, "HIGH"),
+							t("Notify affected parties if required", 2, 14, "HIGH"),
+							t("File required reports", 3, 21, "NORMAL"),
+							t("Corrective action and staff huddle", 7, 21, "NORMAL"))),
+			new TemplateView(PREFIX + "crash-cart-restock", "Crash cart restock",
+					"Monthly restock and seal check for emergency carts.", true, List.of(
+							t("Check seal and log sheet", 0, 1, "HIGH"),
+							t("Restock medications and check expirations", 0, 2, "HIGH"),
+							t("Restock airway and IV supplies", 0, 2, "NORMAL"),
+							t("Replace defibrillator pads / battery check", 0, 2, "HIGH"),
+							t("Reseal cart and sign log", 1, 2, "NORMAL"))),
+			new TemplateView(PREFIX + "vaccine-fridge", "Vaccine fridge check",
+					"Daily temperature log and out-of-range response for vaccine storage.", true, List.of(
+							t("Record morning temperature", 0, 0, "HIGH"),
+							t("Record afternoon temperature", 0, 0, "HIGH"),
+							t("If out of range: quarantine vaccines", 0, 0, "STAT"),
+							t("Call manufacturer / public health if needed", 0, 1, "STAT"),
+							t("Document corrective action", 0, 1, "HIGH"))),
+			new TemplateView(PREFIX + "referral-intake", "Referral intake",
+					"Bring a new referral from fax/portal to a scheduled visit.", true, List.of(
+							t("Log referral and source", 0, 1, "HIGH"),
+							t("Verify insurance and authorization", 0, 3, "HIGH"),
+							t("Request missing records", 1, 5, "NORMAL"),
+							t("Schedule first visit", 2, 7, "HIGH"),
+							t("Confirm with referring office", 3, 7, "NORMAL"),
+							t("Send prep instructions to patient", 5, 8, "LOW"))));
 
 	static Optional<TemplateView> find(String id) {
 		return ALL.stream().filter(t -> t.id().equals(id)).findFirst();
