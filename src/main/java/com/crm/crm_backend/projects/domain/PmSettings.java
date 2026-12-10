@@ -37,6 +37,38 @@ public class PmSettings {
 	@Column(name = "email_alerts", nullable = false)
 	private boolean emailAlerts = true;
 
+	@Column(name = "text_alerts", nullable = false)
+	private boolean textAlerts;
+
+	@Column(name = "auto_from_crm", nullable = false)
+	private boolean autoFromCrm;
+
+	@Column(name = "auto_from_ops", nullable = false)
+	private boolean autoFromOps;
+
+	@Column(name = "auto_project_id")
+	private UUID autoProjectId;
+
+	/** Used for workload / budget estimates from logged time. */
+	@Column(name = "default_hourly_cents")
+	private Integer defaultHourlyCents;
+
+	@Column(name = "daily_summary_email", nullable = false)
+	private boolean dailySummaryEmail;
+
+	/** Local hour (0–23) to send the daily summary; null means morning default when enabled. */
+	@Column(name = "daily_summary_hour")
+	private Integer dailySummaryHour;
+
+	@Column(name = "ai_task_summaries", nullable = false)
+	private boolean aiTaskSummaries;
+
+	@Column(name = "ai_deadline_warnings", nullable = false)
+	private boolean aiDeadlineWarnings;
+
+	@Column(name = "last_daily_summary_on")
+	private java.time.LocalDate lastDailySummaryOn;
+
 	@Column(name = "categories_seeded", nullable = false)
 	private boolean categoriesSeeded;
 

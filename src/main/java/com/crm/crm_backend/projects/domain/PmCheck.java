@@ -1,5 +1,6 @@
 package com.crm.crm_backend.projects.domain;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import jakarta.persistence.Column;
@@ -23,6 +24,15 @@ public class PmCheck extends PmEntity {
 
 	@Column(nullable = false)
 	private boolean done;
+
+	@Column(name = "requires_sign_off", nullable = false)
+	private boolean requiresSignOff;
+
+	@Column(name = "signed_off_by_user_id")
+	private UUID signedOffByUserId;
+
+	@Column(name = "signed_off_at")
+	private Instant signedOffAt;
 
 	@Column(nullable = false)
 	private int position;

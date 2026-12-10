@@ -60,6 +60,32 @@ public class PmTask extends PmEntity {
 	@Column(name = "location_id")
 	private UUID locationId;
 
+	/** Clinical work: alerts never include patient labels. */
+	@Column(nullable = false)
+	private boolean clinical;
+
+	@Column(name = "queue_id")
+	private UUID queueId;
+
+	@Column(name = "sla_policy_id")
+	private UUID slaPolicyId;
+
+	@Column(name = "sla_due_at")
+	private Instant slaDueAt;
+
+	@Column(name = "sla_breached_at")
+	private Instant slaBreachedAt;
+
+	@Column(name = "escalated_at")
+	private Instant escalatedAt;
+
+	@Column(name = "recurrence_id")
+	private UUID recurrenceId;
+
+	/** Idempotency key for auto-created tasks (crm-task:…, ops-compliance:…). */
+	@Column(name = "source_key")
+	private String sourceKey;
+
 	@Column(nullable = false)
 	private int position;
 
