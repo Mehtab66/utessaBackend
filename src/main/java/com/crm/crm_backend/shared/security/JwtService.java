@@ -67,6 +67,11 @@ public class JwtService {
 		return builder.compact();
 	}
 
+	/** When the session was started; null if the token has no time. Call after parse() succeeded. */
+	public java.util.Date issuedAt(String token) {
+		return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload().getIssuedAt();
+	}
+
 	public UserPrincipal parse(String token) {
 		Claims claims = Jwts.parser()
 				.verifyWith(key)

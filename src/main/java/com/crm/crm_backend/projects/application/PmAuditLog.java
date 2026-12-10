@@ -24,11 +24,16 @@ public class PmAuditLog {
 	}
 
 	public void record(UserPrincipal p, String action, PmProject pr, PmTask t, String details) {
+		record(p.organizationId(), p.userId(), action, pr, t, details);
+	}
+
+	/** For work done without a signed-in request, such as an accepted invite. */
+	public void record(UUID org, UUID userId, String action, PmProject pr, PmTask t, String details) {
 		PmAudit a = new PmAudit();
 		a.setId(UUID.randomUUID());
-		a.setOrganizationId(p.organizationId());
-		a.setUserId(p.userId());
-		a.setUserName(PmSupport.clean(support.name(p.userId()), 200));
+		a.setOrganizationId(org);
+		a.setUserId(userId);
+		a.setUserName(PmSupport.clean(userId == null ? null : support.name(userId), 200));
 		a.setAction(action);
 		if (pr != null) {
 			a.setProjectId(pr.getId());

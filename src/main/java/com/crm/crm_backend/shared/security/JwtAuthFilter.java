@@ -28,7 +28,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 			"/api/v1/auth/login",
 			"/api/v1/auth/verify-email",
 			"/api/v1/auth/resend-code",
-			"/api/v1/auth/logout"
+			"/api/v1/auth/logout",
+			"/api/v1/auth/forgot-password",
+			"/api/v1/auth/reset-password/check",
+			"/api/v1/auth/reset-password"
 	);
 
 	static final String PUBLIC_INVITE_PREFIX = "/api/v1/invites/";
@@ -37,9 +40,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 	private final MembershipAccess membershipAccess;
 	private final RolePermissions rolePermissions;
 	private final LastSeenTracker lastSeen;
+	private final com.crm.crm_backend.identity.application.PasswordChangeTracker passwordChanges;
 
 	public JwtAuthFilter(JwtService jwtService, MembershipAccess membershipAccess, RolePermissions rolePermissions,
-			LastSeenTracker lastSeen) {
+			LastSeenTracker lastSeen, com.crm.crm_backend.identity.application.PasswordChangeTracker passwordChanges) {
+		this.passwordChanges = passwordChanges;
 		this.jwtService = jwtService;
 		this.membershipAccess = membershipAccess;
 		this.rolePermissions = rolePermissions;
@@ -84,6 +89,11 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 					principal = jwtService.parse(token);
 				} catch (Exception ex) {
 					reject(response, "Invalid or expired session");
+					return;
+				}
+				// A password reset signs out every session started before it
+				if (passwordChanges.isStale(principal.userId(), jwtService.issuedAt(token))) {
+					reject(response, "Your password was changed. Sign in again.");
 					return;
 				}
 				// Strict role-based access: the role always comes from the live membership, never

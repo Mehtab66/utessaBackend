@@ -86,12 +86,15 @@ public class TeamService {
 	private final AuthService authService;
 	private final InvitationMailer mailer;
 	private final PracticeRoles practiceRoles;
+	private final org.springframework.context.ApplicationEventPublisher events;
 
 	public TeamService(UserRepository users, MembershipRepository memberships, OrganizationRepository organizations,
 			StaffMemberRepository staff, InvitationRepository invitations, AccessAuditRepository audit,
 			EntitlementService entitlements, MembershipAccess membershipAccess, PasswordEncoder passwordEncoder,
-			AuthService authService, InvitationMailer mailer, PracticeRoles practiceRoles) {
+			AuthService authService, InvitationMailer mailer, PracticeRoles practiceRoles,
+			org.springframework.context.ApplicationEventPublisher events) {
 		this.practiceRoles = practiceRoles;
+		this.events = events;
 		this.users = users;
 		this.memberships = memberships;
 		this.organizations = organizations;
@@ -386,6 +389,8 @@ public class TeamService {
 		}
 		inv.setAcceptedAt(now);
 		invitations.save(inv);
+		// Other modules (Projects) add the new person to what they were invited to.
+		events.publishEvent(new InvitationAcceptedEvent(org, user.getId(), user.getEmail(), inv.getInvitedBy()));
 
 		AccessAuditEntry a = new AccessAuditEntry();
 		a.setOrganizationId(org);

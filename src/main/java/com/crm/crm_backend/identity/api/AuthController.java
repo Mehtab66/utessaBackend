@@ -30,10 +30,42 @@ public class AuthController {
 
 	private final AuthService authService;
 	private final SessionCookieService sessionCookieService;
+	private final com.crm.crm_backend.identity.application.PasswordResetService passwordReset;
 
-	public AuthController(AuthService authService, SessionCookieService sessionCookieService) {
+	public AuthController(AuthService authService, SessionCookieService sessionCookieService,
+			com.crm.crm_backend.identity.application.PasswordResetService passwordReset) {
 		this.authService = authService;
 		this.sessionCookieService = sessionCookieService;
+		this.passwordReset = passwordReset;
+	}
+
+	public record ForgotPasswordRequest(String email) {
+	}
+
+	public record ResetTokenRequest(String token) {
+	}
+
+	public record ResetPasswordRequest(String token, String password) {
+	}
+
+	/** Always answers the same way, whether or not the email has an account. */
+	@PostMapping("/forgot-password")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void forgotPassword(@RequestBody ForgotPasswordRequest request) {
+		passwordReset.request(request == null ? null : request.email());
+	}
+
+	@PostMapping("/reset-password/check")
+	public com.crm.crm_backend.identity.application.PasswordResetService.ResetPreview checkReset(@RequestBody ResetTokenRequest request) {
+		return passwordReset.preview(request == null ? null : request.token());
+	}
+
+	@PostMapping("/reset-password")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public ResponseEntity<Void> resetPassword(@RequestBody ResetPasswordRequest request) {
+		passwordReset.reset(request == null ? null : request.token(), request == null ? null : request.password());
+		// Sign this browser out too; the person signs in with the new password
+		return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, sessionCookieService.clear().toString()).build();
 	}
 
 	@PostMapping("/signup")
