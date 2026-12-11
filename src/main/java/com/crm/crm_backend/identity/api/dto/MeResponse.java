@@ -26,6 +26,8 @@ public record MeResponse(
 		/** Modules the practice's plan or trial allows right now (crm, ops, mkt, tc). */
 		Set<String> entitledModules,
 		/** False for an owner when the practice doesn't track the owner's time: hide "My time" pages. */
-		boolean tracksOwnTime
+		boolean tracksOwnTime,
+		/** Welcome tours this person has already seen ("welcome" or a module id). */
+		Set<String> toursSeen
 ) {
 }

@@ -50,6 +50,7 @@ public class AuthService {
 	private final AppProperties appProperties;
 	private final RolePermissions rolePermissions;
 	private final PracticeRoles practiceRoles;
+	private final com.crm.crm_backend.onboarding.application.ToursSeen toursSeen;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime;
 
@@ -64,10 +65,12 @@ public class AuthService {
 			AppProperties appProperties,
 			RolePermissions rolePermissions,
 			PracticeRoles practiceRoles,
+			com.crm.crm_backend.onboarding.application.ToursSeen toursSeen,
 			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements,
 			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime
 	) {
 		this.practiceRoles = practiceRoles;
+		this.toursSeen = toursSeen;
 		this.entitlements = entitlements;
 		this.ownTime = ownTime;
 		this.userRepository = userRepository;
@@ -262,7 +265,8 @@ public class AuthService {
 				null,
 				null,
 				Set.of(),
-				true
+				true,
+				Set.of()
 		);
 	}
 
@@ -286,7 +290,8 @@ public class AuthService {
 				roleKey,
 				practiceRoles.label(org.getId(), roleKey),
 				entitledModules(org),
-				tracksOwnTime(org, role)
+				tracksOwnTime(org, role),
+				toursSeen.list(user.getId())
 		);
 	}
 
