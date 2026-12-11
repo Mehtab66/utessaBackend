@@ -316,6 +316,7 @@ public class TeamService {
 		memberships.flush();
 		membershipAccess.evict(userId, org);
 		entitlements.evict(org);
+		events.publishEvent(new MemberRemovedEvent(org, userId, p.userId()));
 		record(p, userId, u == null ? null : u.getEmail(), "ACCESS_REMOVED",
 				"Was " + practiceRoles.label(org, PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId())));
 	}

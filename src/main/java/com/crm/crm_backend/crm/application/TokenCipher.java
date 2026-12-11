@@ -10,28 +10,45 @@ import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
  * Encrypts third-party tokens at rest (AES-256-GCM) and signs short-lived values such as the
- * OAuth {@code state}. Both keys are derived from the server's JWT secret, so nothing new has
- * to be configured.
+ * OAuth {@code state}. Keys are derived from the server's JWT secret, so nothing new has to be
+ * configured; an optional {@code TOKEN_ENCRYPTION_KEY} takes over encryption when set.
  */
 @Component
 public class TokenCipher {
 
 	private static final SecureRandom RANDOM = new SecureRandom();
+	/** Key new values are encrypted with: the dedicated key when set, otherwise the JWT-derived one. */
 	private final SecretKeySpec aesKey;
+	/** The JWT-derived key, still tried when reading, so values saved before a dedicated key was set keep working. */
+	private final SecretKeySpec legacyAesKey;
 	private final SecretKeySpec macKey;
 
-	public TokenCipher(@Value("${app.jwt.secret}") String secret) {
+	public TokenCipher(String secret) {
+		this(secret, "");
+	}
+
+	/**
+	 * @param encryptionKey optional {@code TOKEN_ENCRYPTION_KEY}. When set, tokens no longer depend on the JWT
+	 *                      secret, so rotating the JWT secret doesn't make stored tokens unreadable.
+	 */
+	@Autowired
+	public TokenCipher(@Value("${app.jwt.secret}") String secret, @Value("${app.token-encryption-key:}") String encryptionKey) {
+		this.legacyAesKey = new SecretKeySpec(sha256("utessa-token-enc:" + secret), "AES");
+		this.macKey = new SecretKeySpec(sha256("utessa-token-mac:" + secret), "HmacSHA256");
+		this.aesKey = encryptionKey == null || encryptionKey.isBlank()
+				? legacyAesKey
+				: new SecretKeySpec(sha256("utessa-token-enc-v2:" + encryptionKey.trim()), "AES");
+	}
+
+	private static byte[] sha256(String value) {
 		try {
-			MessageDigest sha = MessageDigest.getInstance("SHA-256");
-			byte[] enc = sha.digest(("utessa-token-enc:" + secret).getBytes(StandardCharsets.UTF_8));
-			byte[] mac = sha.digest(("utessa-token-mac:" + secret).getBytes(StandardCharsets.UTF_8));
-			this.aesKey = new SecretKeySpec(enc, "AES");
-			this.macKey = new SecretKeySpec(mac, "HmacSHA256");
+			return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
 		} catch (Exception ex) {
 			throw new IllegalStateException("Could not set up token encryption", ex);
 		}
@@ -60,10 +77,26 @@ public class TokenCipher {
 		if (stored == null || stored.isBlank()) {
 			return null;
 		}
+		byte[] all;
 		try {
-			byte[] all = Base64.getDecoder().decode(stored);
+			all = Base64.getDecoder().decode(stored);
+		} catch (IllegalArgumentException ex) {
+			return null;
+		}
+		String plain = decryptWith(aesKey, all);
+		if (plain == null && aesKey != legacyAesKey) {
+			plain = decryptWith(legacyAesKey, all);
+		}
+		return plain;
+	}
+
+	private static String decryptWith(SecretKeySpec key, byte[] all) {
+		if (all.length <= 12) {
+			return null;
+		}
+		try {
 			Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-			c.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(128, all, 0, 12));
+			c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, all, 0, 12));
 			return new String(c.doFinal(all, 12, all.length - 12), StandardCharsets.UTF_8);
 		} catch (Exception ex) {
 			return null;

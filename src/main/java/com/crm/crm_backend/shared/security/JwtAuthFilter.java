@@ -64,7 +64,14 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 		if ("GET".equalsIgnoreCase(method) && "/api/v1/crm/ringcentral/oauth/callback".equals(path)) {
 			return true;
 		}
+		if ("GET".equalsIgnoreCase(method) && "/api/v1/calendar/google/oauth/callback".equals(path)) {
+			return true;
+		}
 		if ("POST".equalsIgnoreCase(method) && "/api/v1/stripe/webhook".equals(path)) {
+			return true;
+		}
+		// Google Calendar change notices: checked by channel id and secret channel token
+		if ("POST".equalsIgnoreCase(method) && "/api/v1/calendar/google/push".equals(path)) {
 			return true;
 		}
 		if ("POST".equalsIgnoreCase(method) && PUBLIC_AUTH_PATHS.contains(path)) {
