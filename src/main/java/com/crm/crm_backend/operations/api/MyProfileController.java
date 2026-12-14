@@ -13,6 +13,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -39,6 +41,11 @@ public class MyProfileController {
 	@GetMapping
 	public MyProfile profile(@AuthenticationPrincipal UserPrincipal p) {
 		return service.profile(p);
+	}
+
+	@PutMapping("/personal")
+	public MyProfile updatePersonal(@AuthenticationPrincipal UserPrincipal p, @RequestBody MyProfileService.PersonalUpdate body) {
+		return service.updatePersonal(p, body);
 	}
 
 	@PostMapping(value = "/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

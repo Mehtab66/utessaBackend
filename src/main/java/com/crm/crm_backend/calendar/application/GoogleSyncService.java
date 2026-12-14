@@ -64,11 +64,14 @@ public class GoogleSyncService {
 	private final CalSyncLogRepository syncLog;
 	private final TransactionTemplate tx;
 	private final MeetingTimeline timeline;
+	private final com.crm.crm_backend.projects.infrastructure.PmProjectRepository projects;
 	private final ConcurrentHashMap<UUID, ReentrantLock> locks = new ConcurrentHashMap<>();
 
 	public GoogleSyncService(GoogleTokens tokens, CalConnectionRepository connections, CalCalendarRepository calendars,
 			CalEventRepository events, CalEventAttendeeRepository attendees, CalSyncLogRepository syncLog,
-			PlatformTransactionManager txManager, MeetingTimeline timeline) {
+			PlatformTransactionManager txManager, MeetingTimeline timeline,
+			com.crm.crm_backend.projects.infrastructure.PmProjectRepository projects) {
+		this.projects = projects;
 		this.timeline = timeline;
 		this.tokens = tokens;
 		this.connections = connections;
@@ -303,9 +306,27 @@ public class GoogleSyncService {
 		e.setOrganizerSelf(organizer.path("self").asBoolean(false));
 		e.setHtmlLink(cut(blankToNull(item.path("htmlLink").asText(null)), 2000));
 		e.setMeetUrl(cut(meetUrl(item), 500));
+		// A Zoom link in the invite (added by Utessa or by the Zoom add-on): shown as the meeting's Join link.
+		e.setZoomUrl(cut(ZoomLinks.find(item.path("location").asText(null), item.path("description").asText(null)), 500));
 		e.setConferenceId(cut(blankToNull(item.path("conferenceData").path("conferenceId").asText(null)), 255));
 		e.setEtag(etag);
 		e.setGuestsCanModify(item.path("guestsCanModify").asBoolean(false));
+		// Team meeting type set in Utessa (phase 6): only on the organizer's copy, and on every occurrence of a series.
+		JsonNode priv = item.path("extendedProperties").path("private");
+		if (priv.has("utessaKind")) {
+			String kind = blankToNull(priv.path("utessaKind").asText(null));
+			e.setMeetingKind(TeamMeetingService.isKind(kind) ? kind : null);
+		}
+		if (priv.has("utessaProject")) {
+			try {
+				String project = blankToNull(priv.path("utessaProject").asText(null));
+				UUID pid = project == null || e.getMeetingKind() == null ? null : UUID.fromString(project);
+				// The project may have been deleted since (only a link: the meeting stays).
+				e.setProjectId(pid != null && projects.findByIdAndOrganizationId(pid, snap.orgId()).isPresent() ? pid : null);
+			} catch (IllegalArgumentException ex) {
+				e.setProjectId(null);
+			}
+		}
 		JsonNode reminders = item.path("reminders");
 		JsonNode popup = null;
 		for (JsonNode o : reminders.path("overrides")) {

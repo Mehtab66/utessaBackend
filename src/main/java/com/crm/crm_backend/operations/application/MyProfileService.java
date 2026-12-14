@@ -3,6 +3,7 @@ package com.crm.crm_backend.operations.application;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -18,6 +19,7 @@ import com.crm.crm_backend.operations.application.DocumentService.Download;
 import com.crm.crm_backend.operations.domain.Facility;
 import com.crm.crm_backend.operations.domain.Payer;
 import com.crm.crm_backend.operations.domain.StaffMember;
+import com.crm.crm_backend.operations.infrastructure.AssetRepository;
 import com.crm.crm_backend.operations.infrastructure.FacilityRepository;
 import com.crm.crm_backend.operations.infrastructure.PayerEnrollmentRepository;
 import com.crm.crm_backend.operations.infrastructure.PayerRepository;
@@ -41,9 +43,14 @@ public class MyProfileService {
 	private final PrivilegeRepository privileges;
 	private final FacilityRepository facilities;
 	private final DocumentService documents;
+	private final AssetRepository assets;
+	private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
 	public MyProfileService(StaffMemberRepository staff, PayerEnrollmentRepository enrollments, PayerRepository payers,
-			PrivilegeRepository privileges, FacilityRepository facilities, DocumentService documents) {
+			PrivilegeRepository privileges, FacilityRepository facilities, DocumentService documents, AssetRepository assets,
+			org.springframework.jdbc.core.JdbcTemplate jdbc) {
+		this.assets = assets;
+		this.jdbc = jdbc;
 		this.staff = staff;
 		this.enrollments = enrollments;
 		this.payers = payers;
@@ -58,7 +65,24 @@ public class MyProfileService {
 			String mobilePhone, String workPhone, String location, LocalDate startDate, String specialty,
 			String subspecialty, String boardStatus, String boardName, LocalDate boardExpiresOn, String npi,
 			String deaNumber, LocalDate deaExpiresOn, String taxonomyCode, String caqhId, String licenseType,
-			String licenseNumber, LocalDate licenseExpiresOn, List<Map<String, Object>> credentials, Instant updatedAt) {
+			String licenseNumber, LocalDate licenseExpiresOn, List<Map<String, Object>> credentials, Instant updatedAt,
+			// Personal details the person can change themself
+			String homePhone, String personalEmail, String street, String apt, String city, String state, String zip,
+			String emergencyName, String emergencyRelationship, String emergencyPhone, String languages,
+			// Job details (read-only here)
+			String managerName, String supervisorName, String employmentType, String fte, String hoursPerWeek, String shift,
+			String workArrangement) {
+	}
+
+	/** What a person may change on their own record. Everything else stays with HR. */
+	public record PersonalUpdate(String preferredName, String mobilePhone, String homePhone, String personalEmail, String street,
+			String apt, String city, String state, String zip, String emergencyName, String emergencyRelationship,
+			String emergencyPhone, String languages) {
+	}
+
+	/** Equipment the practice has assigned to the person. IT logins and prices are left out. */
+	public record OwnAsset(UUID id, String tag, String assetType, String name, String manufacturer, String serial, String location,
+			String room, String status, LocalDate warrantyEnds) {
 	}
 
 	public record OwnEnrollment(UUID id, String payerName, String status, String products, LocalDate effectiveOn,
@@ -70,7 +94,7 @@ public class MyProfileService {
 	}
 
 	public record MyProfile(boolean linked, OwnRecord record, List<OwnEnrollment> enrollments,
-			List<OwnPrivilege> privileges, List<FileResponse> files) {
+			List<OwnPrivilege> privileges, List<FileResponse> files, List<OwnAsset> equipment) {
 	}
 
 	@Transactional(readOnly = true)
@@ -78,7 +102,7 @@ public class MyProfileService {
 		RoleGuard.requireOrgAccess(p, "dash");
 		StaffMember s = staff.findByOrganizationIdAndUserId(p.organizationId(), p.userId()).orElse(null);
 		if (s == null) {
-			return new MyProfile(false, null, List.of(), List.of(), List.of());
+			return new MyProfile(false, null, List.of(), List.of(), List.of(), List.of());
 		}
 		UUID org = p.organizationId();
 		List<OwnEnrollment> en = List.of();
@@ -100,7 +124,77 @@ public class MyProfileService {
 							x.getCategory(), x.getPrivileges(), x.getStatus(), x.getApprovedOn(), x.getReappointDue()))
 					.toList();
 		}
-		return new MyProfile(true, toRecord(s), en, pr, documents.filesOfOwnRecord(s.getId()));
+		List<OwnAsset> gear = assets.findByOrganizationIdAndAssignedStaffIdOrderByAssetTypeAscNameAsc(org, s.getId()).stream()
+				.map(a -> new OwnAsset(a.getId(), a.getTag(), a.getAssetType(), a.getName(), a.getManufacturer(), a.getSerial(),
+						a.getLocation(), a.getRoom(), a.getStatus(), a.getWarrantyEnds()))
+				.toList();
+		return new MyProfile(true, toRecord(s), en, pr, documents.filesOfOwnRecord(s.getId()), gear);
+	}
+
+	/**
+	 * The person updates their own contact details, address and emergency contact. It saves at once,
+	 * and a line goes on the Team page's history so HR sees what changed.
+	 */
+	@Transactional
+	public MyProfile updatePersonal(UserPrincipal p, PersonalUpdate r) {
+		StaffMember s = ownRecord(p);
+		if (r == null) {
+			throw ApiException.badRequest("Nothing to save.");
+		}
+		String personalEmail = clean(r.personalEmail(), 255);
+		if (personalEmail != null && !personalEmail.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+			throw ApiException.badRequest("Enter a valid personal email.");
+		}
+		List<String> changed = new ArrayList<>();
+		set(changed, "Preferred name", s.getPreferredName(), clean(r.preferredName(), 100), s::setPreferredName);
+		set(changed, "Mobile phone", s.getMobilePhone(), clean(r.mobilePhone(), 50), s::setMobilePhone);
+		set(changed, "Home phone", s.getHomePhone(), clean(r.homePhone(), 50), s::setHomePhone);
+		set(changed, "Personal email", s.getPersonalEmail(), personalEmail, s::setPersonalEmail);
+		boolean address = false;
+		address |= set(null, null, s.getStreet(), clean(r.street(), 200), s::setStreet);
+		address |= set(null, null, s.getApt(), clean(r.apt(), 50), s::setApt);
+		address |= set(null, null, s.getCity(), clean(r.city(), 100), s::setCity);
+		address |= set(null, null, s.getState(), clean(r.state(), 50), s::setState);
+		address |= set(null, null, s.getZip(), clean(r.zip(), 20), s::setZip);
+		if (address) {
+			changed.add("Home address");
+		}
+		boolean emergency = false;
+		emergency |= set(null, null, s.getEmergencyName(), clean(r.emergencyName(), 150), s::setEmergencyName);
+		emergency |= set(null, null, s.getEmergencyRelationship(), clean(r.emergencyRelationship(), 100), s::setEmergencyRelationship);
+		emergency |= set(null, null, s.getEmergencyPhone(), clean(r.emergencyPhone(), 50), s::setEmergencyPhone);
+		if (emergency) {
+			changed.add("Emergency contact");
+		}
+		set(changed, "Languages", s.getLanguages(), clean(r.languages(), 200), s::setLanguages);
+		if (!changed.isEmpty()) {
+			staff.save(s);
+			jdbc.update("INSERT INTO access_audit (id, organization_id, actor_user_id, actor_name, subject_user_id, subject_email, action, detail) "
+					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					UUID.randomUUID(), p.organizationId(), p.userId(), OpsSupport.displayName(s), p.userId(), p.email(),
+					"PROFILE_UPDATED", "Updated their own details: " + String.join(", ", changed));
+		}
+		return profile(p);
+	}
+
+	private static boolean set(List<String> changed, String label, String before, String after,
+			java.util.function.Consumer<String> setter) {
+		if (java.util.Objects.equals(before == null || before.isBlank() ? null : before.trim(), after)) {
+			return false;
+		}
+		setter.accept(after);
+		if (changed != null) {
+			changed.add(label);
+		}
+		return true;
+	}
+
+	private static String clean(String v, int max) {
+		if (v == null || v.isBlank()) {
+			return null;
+		}
+		String t = v.trim();
+		return t.length() > max ? t.substring(0, max) : t;
 	}
 
 	@Transactional
@@ -128,6 +222,10 @@ public class MyProfileService {
 				m.getLocation(), m.getStartDate(), m.getSpecialty(), m.getSubspecialty(), m.getBoardStatus(),
 				m.getBoardName(), m.getBoardExpiresOn(), m.getNpi(), m.getDeaNumber(), m.getDeaExpiresOn(),
 				m.getTaxonomyCode(), m.getCaqhId(), m.getLicenseType(), m.getLicenseNumber(), m.getLicenseExpiresOn(),
-				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(), m.getUpdatedAt());
+				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(), m.getUpdatedAt(),
+				m.getHomePhone(), m.getPersonalEmail(), m.getStreet(), m.getApt(), m.getCity(), m.getState(), m.getZip(),
+				m.getEmergencyName(), m.getEmergencyRelationship(), m.getEmergencyPhone(), m.getLanguages(),
+				m.getManagerName(), m.getSupervisorName(), m.getEmploymentType(), m.getFte(), m.getHoursPerWeek(), m.getShift(),
+				m.getWorkArrangement());
 	}
 }

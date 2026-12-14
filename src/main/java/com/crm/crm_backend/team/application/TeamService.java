@@ -49,6 +49,8 @@ import com.crm.crm_backend.team.api.TeamDtos.InviteRequest;
 import com.crm.crm_backend.team.api.TeamDtos.InviteResponse;
 import com.crm.crm_backend.team.api.TeamDtos.LinkableRecord;
 import com.crm.crm_backend.team.api.TeamDtos.MemberResponse;
+import com.crm.crm_backend.team.api.TeamDtos.SecuritySettings;
+import com.crm.crm_backend.team.api.TeamDtos.SecurityUpdate;
 import com.crm.crm_backend.team.api.TeamDtos.MemberUpdateRequest;
 import com.crm.crm_backend.team.api.TeamDtos.Seats;
 import com.crm.crm_backend.team.api.TeamDtos.TeamOverview;
@@ -80,6 +82,9 @@ public class TeamService {
 	private final StaffMemberRepository staff;
 	private final InvitationRepository invitations;
 	private final AccessAuditRepository audit;
+	private final com.crm.crm_backend.identity.application.TwoStepService twoStep;
+	private final com.crm.crm_backend.identity.application.TwoStepPolicy twoStepPolicy;
+	private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 	private final EntitlementService entitlements;
 	private final MembershipAccess membershipAccess;
 	private final PasswordEncoder passwordEncoder;
@@ -92,7 +97,13 @@ public class TeamService {
 			StaffMemberRepository staff, InvitationRepository invitations, AccessAuditRepository audit,
 			EntitlementService entitlements, MembershipAccess membershipAccess, PasswordEncoder passwordEncoder,
 			AuthService authService, InvitationMailer mailer, PracticeRoles practiceRoles,
-			org.springframework.context.ApplicationEventPublisher events) {
+			org.springframework.context.ApplicationEventPublisher events,
+			com.crm.crm_backend.identity.application.TwoStepService twoStep,
+			com.crm.crm_backend.identity.application.TwoStepPolicy twoStepPolicy,
+			org.springframework.jdbc.core.JdbcTemplate jdbc) {
+		this.twoStep = twoStep;
+		this.twoStepPolicy = twoStepPolicy;
+		this.jdbc = jdbc;
 		this.practiceRoles = practiceRoles;
 		this.events = events;
 		this.users = users;
@@ -131,7 +142,7 @@ public class TeamService {
 					return new MemberResponse(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(),
 							PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId()), u.getId().equals(p.userId()), m.getCreatedAt(), s == null ? null : s.getId(),
 							s == null ? null : staffName(s), s == null ? null : (s.isProvider() ? "PROVIDER" : "STAFF"),
-							u.getLastSeenAt());
+							u.getLastSeenAt(), twoStep.enabled(u.getId()));
 				})
 				.sorted(Comparator.comparing((MemberResponse m) -> !"OWNER".equals(m.role()))
 						.thenComparing(m -> m.fullName() == null ? "" : m.fullName().toLowerCase(Locale.ROOT)))
@@ -291,7 +302,74 @@ public class TeamService {
 		StaffMember s = staff.findByOrganizationIdAndUserId(org, userId).orElse(null);
 		return new MemberResponse(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(),
 				PracticeRoles.keyOf(m.getRole(), m.getCustomRoleId()), userId.equals(p.userId()), m.getCreatedAt(), s == null ? null : s.getId(), s == null ? null : staffName(s),
-				s == null ? null : (s.isProvider() ? "PROVIDER" : "STAFF"), u.getLastSeenAt());
+				s == null ? null : (s.isProvider() ? "PROVIDER" : "STAFF"), u.getLastSeenAt(), twoStep.enabled(u.getId()));
+	}
+
+	@Transactional(readOnly = true)
+	public SecuritySettings security(UserPrincipal p) {
+		RoleGuard.requireOrgAccess(p, PERM);
+		Map<String, Object> row = jdbc.queryForMap(
+				"SELECT require_two_step, require_two_step_at, require_two_step_by FROM organizations WHERE id = ?", p.organizationId());
+		List<Membership> ms = memberships.findByOrganizationId(p.organizationId());
+		int on = (int) ms.stream().filter(m -> twoStep.enabled(m.getUserId())).count();
+		java.sql.Timestamp at = (java.sql.Timestamp) row.get("require_two_step_at");
+		return new SecuritySettings(Boolean.TRUE.equals(row.get("require_two_step")), at == null ? null : at.toInstant(),
+				(String) row.get("require_two_step_by"), on, ms.size(), twoStep.enabled(p.userId()));
+	}
+
+	/**
+	 * Requires (or stops requiring) two-step sign-in for everyone in the practice. To avoid locking
+	 * the practice out, the person turning it on must already use two-step sign-in themself.
+	 */
+	@Transactional
+	public SecuritySettings updateSecurity(UserPrincipal p, SecurityUpdate r) {
+		RoleGuard.requireOrgAccess(p, PERM);
+		if (r == null || r.requireTwoStep() == null) {
+			throw ApiException.badRequest("Nothing to change.");
+		}
+		boolean want = r.requireTwoStep();
+		if (want && !twoStep.enabled(p.userId())) {
+			throw ApiException.badRequest("Turn on two-step sign-in for yourself first (My profile → Sign-in and security).");
+		}
+		User actor = users.findById(p.userId()).orElseThrow();
+		int n = jdbc.update("UPDATE organizations SET require_two_step = ?, require_two_step_at = ?, require_two_step_by = ? "
+				+ "WHERE id = ? AND require_two_step <> ?",
+				want, want ? java.sql.Timestamp.from(Instant.now()) : null, want ? actor.getFullName() : null, p.organizationId(), want);
+		if (n > 0) {
+			UUID orgId = p.organizationId();
+			twoStepPolicy.evictOrg(orgId);
+			org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+					new org.springframework.transaction.support.TransactionSynchronization() {
+						@Override
+						public void afterCommit() {
+							twoStepPolicy.evictOrg(orgId);
+						}
+					});
+			record(p, null, null, want ? "TWO_STEP_REQUIRED" : "TWO_STEP_NOT_REQUIRED",
+					want ? "Everyone must now use two-step sign-in." : "Two-step sign-in is now optional.");
+		}
+		return security(p);
+	}
+
+	/**
+	 * Turns off two-step sign-in for someone in the practice who lost their phone and backup codes.
+	 * They sign in with their password and can set it up again. Only the owner can do this for the owner.
+	 */
+	@Transactional
+	public void resetTwoStep(UserPrincipal p, UUID userId) {
+		RoleGuard.requireOrgAccess(p, PERM);
+		UUID org = p.organizationId();
+		Membership m = memberships.findByUserIdAndOrganizationId(userId, org)
+				.orElseThrow(() -> ApiException.notFound("This person is not in your practice."));
+		if (m.getRole() == OrgRole.OWNER && !userId.equals(p.userId())) {
+			throw ApiException.forbidden("Only the owner can change the owner's sign-in.");
+		}
+		if (!twoStep.enabled(userId)) {
+			throw ApiException.badRequest("Two-step sign-in is already off for this person.");
+		}
+		twoStep.resetFor(userId);
+		User u = users.findById(userId).orElse(null);
+		record(p, userId, u == null ? null : u.getEmail(), "TWO_STEP_RESET", "Turned off their two-step sign-in so they can set it up again.");
 	}
 
 	/** Ends a person's access at once. Their history (tasks, punches, notes) stays in the practice. */

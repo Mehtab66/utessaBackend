@@ -46,6 +46,19 @@ public class JwtService {
 			boolean emailVerified,
 			boolean superAdmin
 	) {
+		return generateToken(userId, organizationId, email, role, emailVerified, superAdmin, null);
+	}
+
+	/** {@code sessionId}: the sign-in session (see SessionService); null for a token without one. */
+	public String generateToken(
+			UUID userId,
+			UUID organizationId,
+			String email,
+			String role,
+			boolean emailVerified,
+			boolean superAdmin,
+			UUID sessionId
+	) {
 		Date now = new Date();
 		Date expiry = new Date(now.getTime() + appProperties.jwt().expirationMs());
 		var builder = Jwts.builder()
@@ -63,6 +76,9 @@ public class JwtService {
 		if (role != null && !role.isBlank()) {
 			builder.claim("role", role);
 		}
+		if (sessionId != null) {
+			builder.claim("sid", sessionId.toString());
+		}
 
 		return builder.compact();
 	}
@@ -70,6 +86,12 @@ public class JwtService {
 	/** When the session was started; null if the token has no time. Call after parse() succeeded. */
 	public java.util.Date issuedAt(String token) {
 		return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload().getIssuedAt();
+	}
+
+	/** The token's sign-in session, or null for an older token without one. Call after parse() succeeded. */
+	public UUID sessionId(String token) {
+		String sid = Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload().get("sid", String.class);
+		return sid == null || sid.isBlank() ? null : UUID.fromString(sid);
 	}
 
 	public UserPrincipal parse(String token) {

@@ -14,8 +14,16 @@ public final class TeamDtos {
 	}
 
 	/** A person with access to the practice. linkedType is STAFF, PROVIDER or null. lastActiveAt is null until they use the app. */
+	/** Practice sign-in rules shown on the Team page. */
+	public record SecuritySettings(boolean requireTwoStep, java.time.Instant requiredSince, String requiredBy, int membersWithTwoStep,
+			int members, boolean youHaveTwoStep) {
+	}
+
+	public record SecurityUpdate(Boolean requireTwoStep) {
+	}
+
 	public record MemberResponse(UUID userId, String fullName, String email, String phone, String role, boolean you,
-			Instant joinedAt, UUID staffMemberId, String staffName, String linkedType, Instant lastActiveAt) {
+			Instant joinedAt, UUID staffMemberId, String staffName, String linkedType, Instant lastActiveAt, boolean twoStepOn) {
 	}
 
 	/** sentAt = when the latest link went out (first send or last resend). */

@@ -43,13 +43,18 @@ public class SecurityConfig {
 						.requestMatchers(HttpMethod.GET, "/api/v1/crm/ringcentral/oauth/callback").permitAll()
 						// Google Calendar sign-in popup lands here; identity comes from the signed OAuth state.
 						.requestMatchers(HttpMethod.GET, "/api/v1/calendar/google/oauth/callback").permitAll()
+						// Microsoft 365 calendar sign-in popup: same, with its own signed state.
+						.requestMatchers(HttpMethod.GET, "/api/v1/calendar/microsoft/oauth/callback").permitAll()
+						.requestMatchers(HttpMethod.GET, "/api/v1/calendar/zoom/oauth/callback").permitAll()
 						// Stripe webhooks: no session; authenticity comes from Stripe's signature.
 						.requestMatchers(HttpMethod.POST, "/api/v1/stripe/webhook").permitAll()
 						// Google Calendar change notices: no session; checked by channel id + secret channel token.
 						.requestMatchers(HttpMethod.POST, "/api/v1/calendar/google/push").permitAll()
+						.requestMatchers(HttpMethod.POST, "/api/v1/calendar/zoom/webhook").permitAll()
 						.requestMatchers(HttpMethod.POST,
 								"/api/v1/auth/signup",
 								"/api/v1/auth/login",
+								"/api/v1/auth/login/two-step",
 								"/api/v1/auth/verify-email",
 								"/api/v1/auth/resend-code",
 								"/api/v1/auth/logout",

@@ -151,4 +151,16 @@ public class GoogleTokens {
 			return client.calendarSend(accessToken(connectionId, true), method, path, body, ifMatch);
 		}
 	}
+
+	/** GET on the Meet REST API with a valid token, retrying once with a forced refresh on 401. */
+	public JsonNode meetGet(UUID connectionId, String path) {
+		try {
+			return client.meetGet(accessToken(connectionId, false), path);
+		} catch (GoogleApiException ex) {
+			if (ex.status() != 401) {
+				throw ex;
+			}
+			return client.meetGet(accessToken(connectionId, true), path);
+		}
+	}
 }

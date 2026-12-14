@@ -85,7 +85,7 @@ public class CrmMeetingService {
 		return events.findLinked(p.organizationId(), kind, id).stream()
 				.filter(e -> links.canSee(p, e))
 				.map(e -> new LinkedMeeting(e.getId(), links.titleFor(p, e), e.getStartsAt(), e.getEndsAt(), e.isAllDay(),
-						e.getStartDate(), e.getMeetUrl(), e.getOrganizerName(), e.getOrganizerEmail(),
+						e.getStartDate(), e.joinUrl(), e.getOrganizerName(), e.getOrganizerEmail(),
 						e.getConnectionId().equals(mine), e.getStatus(), e.getWriteStatus(),
 						e.getPatientId(), e.getOpportunityId(), e.getReferralId(), e.getAppointmentId()))
 				.toList();

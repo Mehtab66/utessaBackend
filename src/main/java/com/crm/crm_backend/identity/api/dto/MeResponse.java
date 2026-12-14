@@ -28,6 +28,8 @@ public record MeResponse(
 		/** False for an owner when the practice doesn't track the owner's time: hide "My time" pages. */
 		boolean tracksOwnTime,
 		/** Welcome tours this person has already seen ("welcome" or a module id). */
-		Set<String> toursSeen
+		Set<String> toursSeen,
+		/** The practice requires two-step sign-in and this person hasn't set it up: only the setup screen works. */
+		boolean twoStepSetupRequired
 ) {
 }

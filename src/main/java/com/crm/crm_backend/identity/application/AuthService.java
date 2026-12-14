@@ -54,6 +54,10 @@ public class AuthService {
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime;
 
+	private final SessionService sessions;
+	private final TwoStepService twoStep;
+	private final TwoStepPolicy twoStepPolicy;
+
 	public AuthService(
 			UserRepository userRepository,
 			OrganizationRepository organizationRepository,
@@ -67,8 +71,14 @@ public class AuthService {
 			PracticeRoles practiceRoles,
 			com.crm.crm_backend.onboarding.application.ToursSeen toursSeen,
 			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.billing.application.EntitlementService> entitlements,
-			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime,
+			SessionService sessions,
+			TwoStepService twoStep,
+			TwoStepPolicy twoStepPolicy
 	) {
+		this.twoStepPolicy = twoStepPolicy;
+		this.sessions = sessions;
+		this.twoStep = twoStep;
 		this.practiceRoles = practiceRoles;
 		this.toursSeen = toursSeen;
 		this.entitlements = entitlements;
@@ -153,15 +163,42 @@ public class AuthService {
 		verificationService.issueCode(email);
 	}
 
+	/** A finished sign-in ({@code auth}), or a ticket for the two-step code ({@code twoStepTicket}). */
+	public record LoginResult(AuthResponse auth, String twoStepTicket) {
+	}
+
 	@Transactional(readOnly = true)
-	public AuthResponse login(LoginRequest request) {
+	public LoginResult login(LoginRequest request) {
 		String email = request.email().trim().toLowerCase();
 		User user = userRepository.findByEmailIgnoreCase(email)
 				.orElseThrow(() -> ApiException.unauthorized("Invalid email or password."));
 		if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+			sessions.recordSignIn(user.getId(), false, "Wrong password");
 			throw ApiException.unauthorized("Invalid email or password.");
 		}
-		return issueAuth(user);
+		if (twoStep.enabled(user.getId())) {
+			// Password right; the session starts only after the code
+			return new LoginResult(null, twoStep.startChallenge(user.getId()));
+		}
+		AuthResponse auth = issueAuth(user);
+		sessions.recordSignIn(user.getId(), true, null);
+		return new LoginResult(auth, null);
+	}
+
+	/** The second step: the code from the authenticator app or a backup code. */
+	@Transactional(readOnly = true)
+	public AuthResponse completeTwoStep(String ticket, String code) {
+		TwoStepService.Verdict v = twoStep.verifyChallenge(ticket, code);
+		if (!v.ok()) {
+			if (v.userId() != null) {
+				sessions.recordSignIn(v.userId(), false, "Wrong two-step code");
+			}
+			throw v.ticketDead() ? ApiException.unauthorized(v.message()) : ApiException.badRequest(v.message());
+		}
+		User user = userRepository.findById(v.userId()).orElseThrow(() -> ApiException.unauthorized("Sign in again."));
+		AuthResponse auth = issueAuth(user);
+		sessions.recordSignIn(user.getId(), true, v.usedBackupCode() ? "Backup code" : null);
+		return auth;
 	}
 
 	@Transactional(readOnly = true)
@@ -226,7 +263,8 @@ public class AuthService {
 					user.getEmail(),
 					"SUPERADMIN",
 					user.isEmailVerified(),
-					true
+					true,
+					sessions.start(user.getId(), null)
 			);
 			return new AuthResponse(token, toSuperAdminMe(user));
 		}
@@ -242,7 +280,8 @@ public class AuthService {
 				user.getEmail(),
 				membership.getRole().name(),
 				user.isEmailVerified(),
-				false
+				false,
+				sessions.start(user.getId(), org.getId())
 		);
 		return new AuthResponse(token, toOrgMe(user, org, membership));
 	}
@@ -266,7 +305,8 @@ public class AuthService {
 				null,
 				Set.of(),
 				true,
-				Set.of()
+				Set.of(),
+				false
 		);
 	}
 
@@ -291,7 +331,8 @@ public class AuthService {
 				practiceRoles.label(org.getId(), roleKey),
 				entitledModules(org),
 				tracksOwnTime(org, role),
-				toursSeen.list(user.getId())
+				toursSeen.list(user.getId()),
+				twoStepPolicy.mustSetUp(user.getId(), org.getId())
 		);
 	}
 

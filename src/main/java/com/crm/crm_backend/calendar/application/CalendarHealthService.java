@@ -17,6 +17,8 @@ import com.crm.crm_backend.calendar.domain.CalEvent;
 import com.crm.crm_backend.calendar.infrastructure.CalCalendarRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalConnectionRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalEventRepository;
+import com.crm.crm_backend.calendar.infrastructure.CalMeetingNoteRepository;
+import com.crm.crm_backend.calendar.domain.CalMeetingNote;
 import com.crm.crm_backend.calendar.infrastructure.CalSyncLogRepository;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
@@ -35,8 +37,14 @@ public class CalendarHealthService {
 	private final CalEventRepository events;
 	private final CalSyncLogRepository syncLog;
 
+	private final TeamMeetingService teamMeetings;
+	private final CalMeetingNoteRepository notes;
+
 	public CalendarHealthService(CalConnectionRepository connections, CalCalendarRepository calendars,
-			CalEventRepository events, CalSyncLogRepository syncLog) {
+			CalEventRepository events, CalSyncLogRepository syncLog, TeamMeetingService teamMeetings,
+			CalMeetingNoteRepository notes) {
+		this.teamMeetings = teamMeetings;
+		this.notes = notes;
 		this.connections = connections;
 		this.calendars = calendars;
 		this.events = events;
@@ -46,22 +54,40 @@ public class CalendarHealthService {
 	@Transactional(readOnly = true)
 	public List<CalendarAlert> alerts(UserPrincipal p) {
 		RoleGuard.requireOrgAccess(p, GoogleCalendarService.PERM);
-		CalConnection c = mine(p);
-		if (c == null) {
-			return List.of();
+		// Meetings starting soon come first (phase 6): "Starts in 10 min · Join".
+		List<CalendarAlert> out = new ArrayList<>(teamMeetings.reminders(p));
+		for (CalConnection c : connections.findByOrganizationIdAndUserId(p.organizationId(), p.userId())) {
+			String name = CalConnection.PROVIDER_MICROSOFT.equals(c.getProvider()) ? "Outlook" : "Google";
+			if (CalConnection.PROVIDER_ZOOM.equals(c.getProvider())) {
+				if (CalConnection.NEEDS_RECONNECT.equals(c.getStatus())) {
+					out.add(new CalendarAlert("reconnect-" + c.getId(), "RECONNECT", "Zoom needs reconnecting",
+							"Utessa can't make or change Zoom meetings until you connect again.", "/app/profile", c.getUpdatedAt()));
+				}
+				continue;
+			}
+			if (CalConnection.NEEDS_RECONNECT.equals(c.getStatus())) {
+				out.add(new CalendarAlert("reconnect-" + c.getId(), "RECONNECT", name + " Calendar needs reconnecting",
+						"Utessa can't reach your " + name + " calendars until you connect again.", "/app/profile", c.getUpdatedAt()));
+			}
+			for (CalEvent e : events.findFailedWrites(p.organizationId(), c.getId())) {
+				if (out.size() >= MAX_ALERTS) {
+					break;
+				}
+				String title = e.getTitle() == null || e.getTitle().isBlank() ? "A meeting" : "“" + e.getTitle() + "”";
+				out.add(new CalendarAlert("write-" + e.getId(), "NOT_SAVED", title + " was not saved to " + name,
+						"Open it and choose Retry.", "/app/calendar?event=" + e.getId(), e.getUpdatedAt()));
+			}
 		}
-		List<CalendarAlert> out = new ArrayList<>();
-		if (CalConnection.NEEDS_RECONNECT.equals(c.getStatus())) {
-			out.add(new CalendarAlert("reconnect-" + c.getId(), "RECONNECT", "Google Calendar needs reconnecting",
-					"Utessa can't reach your Google calendars until you connect again.", "/app/profile", c.getUpdatedAt()));
-		}
-		for (CalEvent e : events.findFailedWrites(p.organizationId(), c.getId())) {
+		// AI notes waiting for the organizer's review (phase 7).
+		for (CalMeetingNote n : notes.findDraftsFor(p.organizationId(), p.userId())) {
 			if (out.size() >= MAX_ALERTS) {
 				break;
 			}
-			String title = e.getTitle() == null || e.getTitle().isBlank() ? "A meeting" : "“" + e.getTitle() + "”";
-			out.add(new CalendarAlert("write-" + e.getId(), "NOT_SAVED", title + " was not saved to Google",
-					"Open it and choose Retry.", "/app/calendar?event=" + e.getId(), e.getUpdatedAt()));
+			String title = events.findById(n.getEventId()).map(CalEvent::getTitle).filter(t -> !t.isBlank())
+					.map(t -> "“" + t + "”").orElse("A meeting");
+			out.add(new CalendarAlert("notes-" + n.getId(), "AI_NOTES", "AI notes for " + title + " are ready",
+					"Review and approve them before they are saved.", "/app/calendar?event=" + n.getEventId() + "&notes=1",
+					n.getUpdatedAt()));
 		}
 		return out;
 	}

@@ -67,4 +67,36 @@ public interface CalEventRepository extends JpaRepository<CalEvent, UUID> {
 	@Modifying
 	@Query("delete from CalEvent e where e.endsAt < :cutoff and e.origin = 'GOOGLE'")
 	int deleteEndedBefore(@Param("cutoff") Instant cutoff);
+
+	/** Team meetings (any kind) the person organized in Utessa or is invited to by one of their emails. */
+	@Query("select e from CalEvent e where e.organizationId = :org and e.meetingKind is not null"
+			+ " and (e.writeAction is null or e.writeAction <> 'DELETE') and e.startsAt < :to and e.endsAt > :from"
+			+ " and (e.createdByUserId = :user or exists (select a.id from CalEventAttendee a where a.eventId = e.id"
+			+ " and lower(a.email) in :emails)) order by e.startsAt asc")
+	List<CalEvent> findTeamMeetingsFor(@Param("org") UUID org, @Param("user") UUID userId,
+			@Param("emails") Collection<String> emails, @Param("from") Instant from, @Param("to") Instant to);
+
+	/** Every meeting of one project overlapping [from, to). */
+	@Query("select e from CalEvent e where e.organizationId = :org and e.projectId = :project"
+			+ " and (e.writeAction is null or e.writeAction <> 'DELETE') and e.startsAt < :to and e.endsAt > :from"
+			+ " order by e.startsAt asc")
+	List<CalEvent> findProjectMeetings(@Param("org") UUID org, @Param("project") UUID projectId,
+			@Param("from") Instant from, @Param("to") Instant to);
+
+	/** Timed events of one connection's shown calendars that start in [from, to] (bell reminders). */
+	@Query("select e from CalEvent e where e.organizationId = :org and e.connectionId = :conn and e.calendarId in :cals"
+			+ " and e.allDay = false and e.startsAt >= :from and e.startsAt <= :to"
+			+ " and (e.writeAction is null or e.writeAction <> 'DELETE') order by e.startsAt asc")
+	List<CalEvent> findStartingBetween(@Param("org") UUID org, @Param("conn") UUID connectionId,
+			@Param("cals") Collection<UUID> calendarIds, @Param("from") Instant from, @Param("to") Instant to);
+
+	/**
+	 * Meetings with AI notes asked for that ended between {@code since} and {@code endedBefore}, with no notes yet or
+	 * notes still waiting whose next check is due.
+	 */
+	@Query("select e.id from CalEvent e where e.aiNotesWanted = true and e.meetUrl is not null"
+			+ " and e.endsAt <= :endedBefore and e.endsAt >= :since and e.writeStatus = 'NONE'"
+			+ " and not exists (select n.id from CalMeetingNote n where n.eventId = e.id"
+			+ " and (n.status <> 'WAITING' or (n.nextCheckAt is not null and n.nextCheckAt > :now)))")
+	List<UUID> findAiNotesDue(@Param("endedBefore") Instant endedBefore, @Param("since") Instant since, @Param("now") Instant now);
 }

@@ -98,7 +98,8 @@ public class GoogleMeetingService {
 			CalendarAudit audit, CalConnectionRepository connections, CalCalendarRepository calendars,
 			CalEventRepository events, CalEventAttendeeRepository attendees, CalSyncLogRepository syncLog,
 			MembershipRepository memberships, UserRepository users, PlatformTransactionManager txManager,
-			MeetingLinkService linkService, MeetingTimeline timeline) {
+			MeetingLinkService linkService, MeetingTimeline timeline, TeamMeetingService teamMeetings) {
+		this.teamMeetings = teamMeetings;
 		this.linkService = linkService;
 		this.timeline = timeline;
 		this.tokens = tokens;
@@ -117,6 +118,25 @@ public class GoogleMeetingService {
 
 	private final MeetingLinkService linkService;
 	private final MeetingTimeline timeline;
+	private final TeamMeetingService teamMeetings;
+	/** Phase 7: checks "AI notes" on a meeting and keeps the patient's transcription consent. Set by MeetingNotesService. */
+	private AiNotesRule aiNotesRule = AiNotesRule.NONE;
+
+	/** Phase 7 hook: checks a meeting's AI notes request when it is saved. */
+	public interface AiNotesRule {
+		AiNotesRule NONE = (p, c, e, r, links) -> {
+			if (Boolean.TRUE.equals(r.aiNotes())) {
+				throw ApiException.badRequest("AI meeting notes are not turned on for your practice.");
+			}
+		};
+
+		/** Throws when the request is not allowed; otherwise sets the AI notes fields on the row. */
+		void apply(UserPrincipal p, CalConnection c, CalEvent e, MeetingRequest r, boolean crmLinked);
+	}
+
+	public void setAiNotesRule(AiNotesRule rule) {
+		this.aiNotesRule = rule == null ? AiNotesRule.NONE : rule;
+	}
 
 	/** What one send to Google did. */
 	enum Kind { DONE, QUEUED, FAILED, REJECTED, CONFLICT }
@@ -142,6 +162,7 @@ public class GoogleMeetingService {
 			throw ApiException.badRequest("Repeating meetings can't be linked to patient records. Make a single meeting instead.");
 		}
 		String invite = links.any() ? linkService.checkPatientInvite(links, w.guests(), Boolean.TRUE.equals(r.patientAgreedToEmail())) : null;
+		TeamMeetingService.Kind kind = teamMeetings.check(p, r.kind(), r.projectId(), w.guests(), links.any(), w.rrule() != null, null);
 		Wanted g = forGoogle(w, links);
 		UUID id = UUID.randomUUID();
 		tx.executeWithoutResult(s -> {
@@ -159,6 +180,9 @@ public class GoogleMeetingService {
 			e.setCreatedByUserId(p.userId());
 			apply(e, g);
 			setLinks(e, links, w, invite);
+			e.setMeetingKind(kind.kind());
+			e.setProjectId(kind.projectId());
+			aiNotesRule.apply(p, c, e, r, links.any());
 			e.setRecurrence(w.rrule());
 			if (w.meet()) {
 				e.setMeetWanted(true);
@@ -196,6 +220,8 @@ public class GoogleMeetingService {
 		Wanted w = validate(r, c, false);
 		MeetingLinkService.Resolved links = linkService.resolve(p, c, r.links(), e, w.meet());
 		String invite = links.any() ? linkService.checkPatientInvite(links, w.guests(), Boolean.TRUE.equals(r.patientAgreedToEmail())) : null;
+		TeamMeetingService.Kind kind = teamMeetings.check(p, r.kind(), r.projectId(), w.guests(), links.any(),
+				e.getRecurringEventId() != null || e.getRecurrence() != null, e);
 		Wanted g = forGoogle(w, links);
 		Instant startedAt = e.getStartsAt();
 		if (CalEvent.SCOPE_ALL.equals(scope) && e.getRecurringEventId() != null) {
@@ -212,6 +238,9 @@ public class GoogleMeetingService {
 				apply(row, g);
 			}
 			setLinks(row, links, w, invite);
+			row.setMeetingKind(kind.kind());
+			row.setProjectId(kind.projectId());
+			aiNotesRule.apply(p, c, row, r, links.any());
 			if (w.meet() && !row.isMeetWanted()) {
 				row.setMeetVersion(row.getMeetVersion() + 1);
 				row.setMeetStatus(CalEvent.MEET_PENDING);
@@ -536,9 +565,12 @@ public class GoogleMeetingService {
 	/** Google's body for the row's wanted state. */
 	private ObjectNode eventJson(CalEvent e, boolean create) {
 		ObjectNode b = JSON.createObjectNode();
+		ObjectNode priv = b.putObject("extendedProperties").putObject("private");
+		// Kept on the organizer's copy (and every occurrence of a series), so sync keeps the meeting's type.
+		priv.put("utessaKind", e.getMeetingKind() == null ? "" : e.getMeetingKind());
+		priv.put("utessaProject", e.getProjectId() == null ? "" : e.getProjectId().toString());
 		if (create) {
 			b.put("id", e.getProviderEventId());
-			ObjectNode priv = b.putObject("extendedProperties").putObject("private");
 			priv.put("utessaEventId", e.getId().toString());
 			priv.put("utessaOrgId", e.getOrganizationId().toString());
 			if (e.getRecurrence() != null) {
@@ -587,9 +619,17 @@ public class GoogleMeetingService {
 		return conf;
 	}
 
+	/**
+	 * Google needs full RFC 3339 times with seconds ("2026-12-14T13:00:00+05:00"). Java's OffsetDateTime.toString()
+	 * leaves the seconds out when they are zero ("13:00+05:00"), which Google refuses with "Bad Request".
+	 */
+	static String rfc3339(Instant at, ZoneId zone) {
+		return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX").format(at.atZone(zone));
+	}
+
 	private static ObjectNode timeJson(Instant at, ZoneId zone) {
 		ObjectNode t = JSON.createObjectNode();
-		t.put("dateTime", at.atZone(zone).toOffsetDateTime().toString());
+		t.put("dateTime", rfc3339(at, zone));
 		t.put("timeZone", zone.getId());
 		return t;
 	}
@@ -613,7 +653,7 @@ public class GoogleMeetingService {
 		} else {
 			ZoneId zone = GoogleSyncService.zoneOf(time.path("timeZone").asText(null));
 			Instant at = GoogleSyncService.parseInstant(time.path("dateTime").asText(null));
-			t.put("dateTime", (at == null ? Instant.now() : at).plus(shift).atZone(zone).toOffsetDateTime().toString());
+			t.put("dateTime", rfc3339((at == null ? Instant.now() : at).plus(shift), zone));
 			if (time.hasNonNull("timeZone")) {
 				t.put("timeZone", zone.getId());
 			}

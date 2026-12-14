@@ -182,6 +182,47 @@ public class CalEvent extends CrmAuditedEntity {
 	@Column(name = "patient_invite", length = 10)
 	private String patientInvite;
 
+	/* ── Team meetings (phase 6): only on the organizer's copy made in Utessa ── */
+
+	public static final String KIND_TEAM = "TEAM";
+	public static final String KIND_ONE_TO_ONE = "ONE_TO_ONE";
+	public static final String KIND_MANAGEMENT = "MANAGEMENT";
+	public static final String KIND_PROVIDER = "PROVIDER";
+	public static final String KIND_PROJECT = "PROJECT";
+
+	/** TEAM, ONE_TO_ONE, MANAGEMENT, PROVIDER or PROJECT; null = a general meeting. */
+	@Column(name = "meeting_kind", length = 20)
+	private String meetingKind;
+
+	@Column(name = "project_id")
+	private UUID projectId;
+
+	/* ── AI meeting notes (phase 7) ── */
+
+	@Column(name = "ai_notes_wanted", nullable = false)
+	private boolean aiNotesWanted;
+
+	@Column(name = "transcript_consent_at")
+	private Instant transcriptConsentAt;
+
+	@Column(name = "transcript_consent_by")
+	private UUID transcriptConsentBy;
+
+	/* ── Zoom (phase 8) ── */
+
+	/** The Zoom join link on this event (made by Utessa, or read from the invite text on sync). */
+	@Column(name = "zoom_url", length = 500)
+	private String zoomUrl;
+
+	/** Set only when Utessa made the Zoom meeting from this event: Utessa may then change or delete it. */
+	@Column(name = "zoom_meeting_id", length = 40)
+	private String zoomMeetingId;
+
+	/** The link people use to join: Google Meet or Teams, otherwise Zoom. */
+	public String joinUrl() {
+		return meetUrl != null ? meetUrl : zoomUrl;
+	}
+
 	public boolean hasCrmLink() {
 		return patientId != null || opportunityId != null || referralId != null || appointmentId != null;
 	}

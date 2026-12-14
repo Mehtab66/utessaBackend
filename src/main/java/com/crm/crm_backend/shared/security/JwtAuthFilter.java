@@ -26,6 +26,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 	private static final Set<String> PUBLIC_AUTH_PATHS = Set.of(
 			"/api/v1/auth/signup",
 			"/api/v1/auth/login",
+			"/api/v1/auth/login/two-step",
 			"/api/v1/auth/verify-email",
 			"/api/v1/auth/resend-code",
 			"/api/v1/auth/logout",
@@ -41,9 +42,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 	private final RolePermissions rolePermissions;
 	private final LastSeenTracker lastSeen;
 	private final com.crm.crm_backend.identity.application.PasswordChangeTracker passwordChanges;
+	private final com.crm.crm_backend.identity.application.SessionService sessions;
+	private final com.crm.crm_backend.identity.application.TwoStepPolicy twoStepPolicy;
 
 	public JwtAuthFilter(JwtService jwtService, MembershipAccess membershipAccess, RolePermissions rolePermissions,
-			LastSeenTracker lastSeen, com.crm.crm_backend.identity.application.PasswordChangeTracker passwordChanges) {
+			LastSeenTracker lastSeen, com.crm.crm_backend.identity.application.PasswordChangeTracker passwordChanges,
+			com.crm.crm_backend.identity.application.SessionService sessions,
+			com.crm.crm_backend.identity.application.TwoStepPolicy twoStepPolicy) {
+		this.sessions = sessions;
+		this.twoStepPolicy = twoStepPolicy;
 		this.passwordChanges = passwordChanges;
 		this.jwtService = jwtService;
 		this.membershipAccess = membershipAccess;
@@ -67,7 +74,17 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 		if ("GET".equalsIgnoreCase(method) && "/api/v1/calendar/google/oauth/callback".equals(path)) {
 			return true;
 		}
+		if ("GET".equalsIgnoreCase(method) && "/api/v1/calendar/microsoft/oauth/callback".equals(path)) {
+			return true;
+		}
+		if ("GET".equalsIgnoreCase(method) && "/api/v1/calendar/zoom/oauth/callback".equals(path)) {
+			return true;
+		}
 		if ("POST".equalsIgnoreCase(method) && "/api/v1/stripe/webhook".equals(path)) {
+			return true;
+		}
+		// Zoom app notices (app removed by the user): checked by Zoom's signature
+		if ("POST".equalsIgnoreCase(method) && "/api/v1/calendar/zoom/webhook".equals(path)) {
 			return true;
 		}
 		// Google Calendar change notices: checked by channel id and secret channel token
@@ -103,6 +120,16 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 					reject(response, "Your password was changed. Sign in again.");
 					return;
 				}
+				// Signed out from another device (My profile → Sign-in and security)
+				java.util.UUID sessionId = jwtService.sessionId(token);
+				if (sessionId != null) {
+					if (sessions.isEnded(sessionId)) {
+						reject(response, "You were signed out. Sign in again.");
+						return;
+					}
+					sessions.touch(sessionId);
+					request.setAttribute(com.crm.crm_backend.identity.application.SessionService.REQUEST_ATTR, sessionId);
+				}
 				// Strict role-based access: the role always comes from the live membership, never
 				// from the token alone, so role changes and removals apply on the next request.
 				if (!principal.superAdmin() && principal.organizationId() != null) {
@@ -125,12 +152,29 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 					// The practice's own page access for this role (or the defaults)
 					TenantContext.setPermissions(rolePermissions.effective(principal.organizationId(), principal.role(), customRoleId));
 					lastSeen.touch(principal.userId());
+					// The practice requires two-step sign-in: until it's set up, only the setup screen works
+					if (twoStepPolicy.mustSetUp(principal.userId(), principal.organizationId()) && !allowedBeforeTwoStep(request)) {
+						SecurityContextHolder.clearContext();
+						response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+						response.setContentType("application/json");
+						response.getWriter().write("{\"message\":\"Your practice requires two-step sign-in. Set it up to continue.\",\"code\":\"TWO_STEP_SETUP_REQUIRED\"}");
+						return;
+					}
 				}
 			}
 			filterChain.doFilter(request, response);
 		} finally {
 			TenantContext.clear();
 		}
+	}
+
+	/** What still works for someone who must set up two-step sign-in first. */
+	static boolean allowedBeforeTwoStep(HttpServletRequest request) {
+		String path = request.getRequestURI();
+		String method = request.getMethod();
+		return path.startsWith("/api/v1/auth/")
+				|| ("GET".equalsIgnoreCase(method) && "/api/v1/me/account".equals(path))
+				|| ("POST".equalsIgnoreCase(method) && ("/api/v1/me/account/two-step/setup".equals(path) || "/api/v1/me/account/two-step/enable".equals(path)));
 	}
 
 	private void reject(HttpServletResponse response, String message) throws IOException {

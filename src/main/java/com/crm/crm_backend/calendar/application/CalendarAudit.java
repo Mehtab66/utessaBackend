@@ -18,6 +18,13 @@ public class CalendarAudit {
 	public static final String NEEDS_RECONNECT = "GOOGLE_NEEDS_RECONNECT";
 	public static final String REMOVED_WITH_MEMBER = "GOOGLE_REMOVED_WITH_MEMBER";
 	public static final String SETTINGS_CHANGED = "SETTINGS_CHANGED";
+	public static final String MS_CONNECTED = "MICROSOFT_CONNECTED";
+	public static final String MS_DISCONNECTED = "MICROSOFT_DISCONNECTED";
+	public static final String MS_NEEDS_RECONNECT = "MICROSOFT_NEEDS_RECONNECT";
+	public static final String ZOOM_CONNECTED = "ZOOM_CONNECTED";
+	public static final String ZOOM_DISCONNECTED = "ZOOM_DISCONNECTED";
+	public static final String ZOOM_NEEDS_RECONNECT = "ZOOM_NEEDS_RECONNECT";
+	public static final String ZOOM_REMOVED_IN_ZOOM = "ZOOM_REMOVED_IN_ZOOM";
 	/** Meetings with guests outside the practice (counts only, never titles). */
 	public static final String MEETING_CREATED = "MEETING_CREATED";
 	public static final String MEETING_UPDATED = "MEETING_UPDATED";

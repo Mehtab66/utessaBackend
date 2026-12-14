@@ -38,4 +38,34 @@ public class CalSettings extends CrmAuditedEntity {
 
 	@Column(name = "baa_confirmed_by")
 	private UUID baaConfirmedBy;
+
+	/* ── AI meeting notes (phase 7) ── */
+
+	@Column(name = "ai_notes_enabled", nullable = false)
+	private boolean aiNotesEnabled;
+
+	/** The practice confirmed it signed a BAA with the AI provider (Anthropic). */
+	@Column(name = "ai_baa_confirmed_at")
+	private java.time.Instant aiBaaConfirmedAt;
+
+	@Column(name = "ai_baa_confirmed_by")
+	private UUID aiBaaConfirmedBy;
+
+	/** Patient meetings may get AI notes (with the patient's consent on the meeting). */
+	@Column(name = "ai_patient_meetings", nullable = false)
+	private boolean aiPatientMeetings;
+
+	/** Days the transcript text is kept after the notes are made; 0 = never kept. */
+	@Column(name = "transcript_keep_days", nullable = false)
+	private int transcriptKeepDays;
+
+	/* ── Other calendar providers (phase 8) ── */
+
+	/** When off, nobody in the practice can connect a Microsoft 365 / Outlook calendar. */
+	@Column(name = "microsoft_enabled", nullable = false)
+	private boolean microsoftEnabled = true;
+
+	/** When off, nobody in the practice can connect Zoom. */
+	@Column(name = "zoom_enabled", nullable = false)
+	private boolean zoomEnabled = true;
 }

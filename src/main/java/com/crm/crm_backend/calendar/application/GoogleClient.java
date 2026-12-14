@@ -33,6 +33,9 @@ public class GoogleClient {
 	public static final String SCOPE_CALENDAR_LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 	public static final String SCOPE_EVENTS = "https://www.googleapis.com/auth/calendar.events";
 	public static final String SCOPE_FREEBUSY = "https://www.googleapis.com/auth/calendar.events.freebusy";
+	/** Phase 7: read Meet conference records and transcripts. Asked for only when a person turns on AI notes. */
+	public static final String SCOPE_MEET_READ = "https://www.googleapis.com/auth/meetings.space.readonly";
+	public static final String MEET_API = "https://meet.googleapis.com/v2";
 
 	/** Everything Utessa asks for. Calendar scopes are needed by later phases too, so people consent once. */
 	public static final List<String> SCOPES = List.of("openid", "email", "profile",
@@ -79,11 +82,16 @@ public class GoogleClient {
 
 	/** The consent URL. {@code loginHint} pre-selects the person's Utessa login email in Google's account chooser. */
 	public String authorizeUrl(String state, String loginHint) {
+		return authorizeUrl(state, loginHint, false);
+	}
+
+	/** {@code meetTranscripts} adds read access to Meet transcripts (incremental consent; earlier grants are kept). */
+	public String authorizeUrl(String state, String loginHint, boolean meetTranscripts) {
 		Map<String, String> q = new LinkedHashMap<>();
 		q.put("client_id", config.clientId());
 		q.put("redirect_uri", config.redirectUri());
 		q.put("response_type", "code");
-		q.put("scope", String.join(" ", SCOPES));
+		q.put("scope", String.join(" ", SCOPES) + (meetTranscripts ? " " + SCOPE_MEET_READ : ""));
 		q.put("access_type", "offline");
 		// Always show consent, so Google always returns a refresh token (also after a reconnect).
 		q.put("prompt", "consent");
@@ -142,6 +150,17 @@ public class GoogleClient {
 	public JsonNode calendarGet(String accessToken, String path) {
 		HttpRequest req = HttpRequest.newBuilder(URI.create(CALENDAR_API + path))
 				.timeout(Duration.ofSeconds(20))
+				.header("Authorization", "Bearer " + accessToken)
+				.header("Accept", "application/json")
+				.GET()
+				.build();
+		return send(req);
+	}
+
+	/** GET on the Meet REST API; {@code path} starts with "/" and is relative to {@link #MEET_API}. */
+	public JsonNode meetGet(String accessToken, String path) {
+		HttpRequest req = HttpRequest.newBuilder(URI.create(MEET_API + path))
+				.timeout(Duration.ofSeconds(30))
 				.header("Authorization", "Bearer " + accessToken)
 				.header("Accept", "application/json")
 				.GET()

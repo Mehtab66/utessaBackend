@@ -31,9 +31,15 @@ public class AuthController {
 	private final AuthService authService;
 	private final SessionCookieService sessionCookieService;
 	private final com.crm.crm_backend.identity.application.PasswordResetService passwordReset;
+	private final com.crm.crm_backend.identity.application.SessionService sessions;
+	private final com.crm.crm_backend.shared.security.JwtService jwtService;
 
 	public AuthController(AuthService authService, SessionCookieService sessionCookieService,
-			com.crm.crm_backend.identity.application.PasswordResetService passwordReset) {
+			com.crm.crm_backend.identity.application.PasswordResetService passwordReset,
+			com.crm.crm_backend.identity.application.SessionService sessions,
+			com.crm.crm_backend.shared.security.JwtService jwtService) {
+		this.sessions = sessions;
+		this.jwtService = jwtService;
 		this.authService = authService;
 		this.sessionCookieService = sessionCookieService;
 		this.passwordReset = passwordReset;
@@ -85,14 +91,31 @@ public class AuthController {
 		authService.resendCode(request);
 	}
 
+	/** Answer when the password is right and a two-step code is still needed (no session yet). */
+	public record TwoStepRequired(boolean twoStepRequired, String ticket) {
+	}
+
+	public record TwoStepLogin(String ticket, String code) {
+	}
+
 	@PostMapping("/login")
-	public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
-		return withSession(authService.login(request));
+	public ResponseEntity<?> login(@Valid @RequestBody LoginRequest request) {
+		AuthService.LoginResult r = authService.login(request);
+		if (r.twoStepTicket() != null) {
+			return ResponseEntity.ok(new TwoStepRequired(true, r.twoStepTicket()));
+		}
+		return withSession(r.auth());
+	}
+
+	@PostMapping("/login/two-step")
+	public ResponseEntity<AuthResponse> loginTwoStep(@RequestBody TwoStepLogin request) {
+		return withSession(authService.completeTwoStep(request == null ? null : request.ticket(), request == null ? null : request.code()));
 	}
 
 	@PostMapping("/logout")
 	@ResponseStatus(HttpStatus.NO_CONTENT)
-	public ResponseEntity<Void> logout() {
+	public ResponseEntity<Void> logout(jakarta.servlet.http.HttpServletRequest request) {
+		endSession(request);
 		return ResponseEntity.noContent()
 				.header(HttpHeaders.SET_COOKIE, sessionCookieService.clear().toString())
 				.build();
@@ -101,6 +124,27 @@ public class AuthController {
 	@GetMapping("/me")
 	public MeResponse me(@AuthenticationPrincipal UserPrincipal principal) {
 		return authService.me(principal);
+	}
+
+	/** Ends this browser's sign-in session, so it leaves the "Where you're signed in" list. */
+	private void endSession(jakarta.servlet.http.HttpServletRequest request) {
+		if (request.getCookies() == null) {
+			return;
+		}
+		for (jakarta.servlet.http.Cookie c : request.getCookies()) {
+			if (!SessionCookieService.COOKIE_NAME.equals(c.getName())) {
+				continue;
+			}
+			try {
+				UserPrincipal p = jwtService.parse(c.getValue());
+				java.util.UUID sid = jwtService.sessionId(c.getValue());
+				if (sid != null) {
+					sessions.end(p.userId(), sid, "SIGNED_OUT");
+				}
+			} catch (Exception ignored) {
+				// An expired or broken cookie: nothing to end
+			}
+		}
 	}
 
 	private ResponseEntity<AuthResponse> withSession(AuthResponse auth) {

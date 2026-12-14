@@ -22,6 +22,10 @@ import lombok.Setter;
 public class CalConnection extends CrmAuditedEntity {
 
 	public static final String PROVIDER_GOOGLE = "GOOGLE";
+	/** Microsoft 365 / Outlook calendar, with Microsoft Teams links (phase 8). */
+	public static final String PROVIDER_MICROSOFT = "MICROSOFT";
+	/** Zoom: video links only, no calendars (phase 8). */
+	public static final String PROVIDER_ZOOM = "ZOOM";
 	public static final String CONNECTED = "CONNECTED";
 	public static final String NEEDS_RECONNECT = "NEEDS_RECONNECT";
 

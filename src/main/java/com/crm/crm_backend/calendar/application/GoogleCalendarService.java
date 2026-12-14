@@ -105,13 +105,24 @@ public class GoogleCalendarService {
 						.filter(java.util.Objects::nonNull).min(Instant::compareTo).orElse(null),
 				c == null ? null : shownCalendars(c).stream().map(CalCalendar::getLastSyncError)
 						.filter(java.util.Objects::nonNull).findFirst().orElse(null),
-				redirect);
+				redirect,
+				c != null && c.getScopes() != null && c.getScopes().contains(GoogleClient.SCOPE_MEET_READ),
+				settings.aiRules(p.organizationId()).active(),
+				settings.aiRules(p.organizationId()).patientMeetings());
 	}
 
 	// ── connect (OAuth authorization code) ───────────────────────────────
 
 	public AuthorizeResponse authorizeUrl(UserPrincipal p) {
+		return authorizeUrl(p, false);
+	}
+
+	/** {@code meetTranscripts}: also ask to read Meet transcripts (phase 7, only once the practice turned on AI notes). */
+	public AuthorizeResponse authorizeUrl(UserPrincipal p, boolean meetTranscripts) {
 		RoleGuard.requireOrgAccess(p, PERM);
+		if (meetTranscripts && !settings.aiRules(p.organizationId()).active()) {
+			throw ApiException.forbidden("Your practice has not turned on AI meeting notes.");
+		}
 		requireReady(p.organizationId());
 		byte[] nonce = new byte[12];
 		RANDOM.nextBytes(nonce);
@@ -121,7 +132,7 @@ public class GoogleCalendarService {
 				p.userId().toString(),
 				String.valueOf(Instant.now().getEpochSecond() + STATE_TTL_SECONDS),
 				HexFormat.of().formatHex(nonce)));
-		return new AuthorizeResponse(client.authorizeUrl(state, p.email()));
+		return new AuthorizeResponse(meetTranscripts ? client.authorizeUrl(state, p.email(), true) : client.authorizeUrl(state, p.email()));
 	}
 
 	/** Result shown in the sign-in popup. */

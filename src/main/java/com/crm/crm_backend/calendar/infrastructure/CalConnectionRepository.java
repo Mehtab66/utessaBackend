@@ -19,7 +19,13 @@ public interface CalConnectionRepository extends JpaRepository<CalConnection, UU
 
 	List<CalConnection> findByOrganizationIdAndProvider(UUID organizationId, String provider);
 
+	/** All of one person's calendar accounts (Google and Microsoft). */
+	List<CalConnection> findByOrganizationIdAndUserId(UUID organizationId, UUID userId);
+
 	List<CalConnection> findByProviderAndStatus(String provider, String status);
+
+	/** Connections of one outside account (Zoom user id), in every practice. */
+	List<CalConnection> findByProviderAndAccountSubject(String provider, String accountSubject);
 
 	/** Updates only these columns, so tokens refreshed in another transaction are never overwritten. */
 	@Modifying

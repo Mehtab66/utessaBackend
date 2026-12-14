@@ -74,6 +74,22 @@ public class TeamController {
 		return service.updateMember(p, userId, r);
 	}
 
+	@GetMapping("/security")
+	public TeamDtos.SecuritySettings security(@AuthenticationPrincipal UserPrincipal p) {
+		return service.security(p);
+	}
+
+	@PutMapping("/security")
+	public TeamDtos.SecuritySettings updateSecurity(@AuthenticationPrincipal UserPrincipal p, @RequestBody TeamDtos.SecurityUpdate body) {
+		return service.updateSecurity(p, body);
+	}
+
+	@PostMapping("/members/{userId}/two-step/reset")
+	public ResponseEntity<Void> resetTwoStep(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID userId) {
+		service.resetTwoStep(p, userId);
+		return ResponseEntity.noContent().build();
+	}
+
 	@DeleteMapping("/members/{userId}")
 	public ResponseEntity<Void> remove(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID userId) {
 		service.removeMember(p, userId);

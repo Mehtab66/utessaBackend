@@ -30,6 +30,13 @@ import com.crm.crm_backend.calendar.api.CalendarDtos.LinkedMeeting;
 import com.crm.crm_backend.calendar.api.CalendarDtos.MeetingFollowUpRequest;
 import com.crm.crm_backend.calendar.api.CalendarDtos.MeetingNotesRequest;
 import com.crm.crm_backend.calendar.application.CrmMeetingService;
+import com.crm.crm_backend.calendar.application.TeamMeetingService;
+import com.crm.crm_backend.calendar.application.MeetingNotesService;
+import com.crm.crm_backend.calendar.application.MicrosoftMeetingService;
+import com.crm.crm_backend.calendar.api.CalendarDtos.AiNotesApproved;
+import com.crm.crm_backend.calendar.api.CalendarDtos.AiNotesRequest;
+import com.crm.crm_backend.calendar.api.CalendarDtos.AiNotesView;
+import com.crm.crm_backend.calendar.api.CalendarDtos.TeamMeeting;
 import com.crm.crm_backend.calendar.api.CalendarDtos.SyncLogEntry;
 import com.crm.crm_backend.calendar.application.CalendarHealthService;
 import com.crm.crm_backend.calendar.application.GooglePushService;
@@ -68,11 +75,20 @@ public class CalendarController {
 	private final GooglePushService push;
 	private final CalendarHealthService health;
 	private final CrmMeetingService crmMeetings;
+	private final TeamMeetingService teamMeetings;
+	private final MeetingNotesService meetingNotes;
+	private final MicrosoftMeetingService microsoftMeetings;
+	private final com.crm.crm_backend.calendar.application.ZoomService zoom;
 	private final ObjectMapper json = new ObjectMapper();
 
 	public CalendarController(GoogleCalendarService google, CalendarSettingsService settings, CalendarEventService events,
 			GoogleMeetingService meetings, GoogleConfig config, GooglePushService push, CalendarHealthService health,
-			CrmMeetingService crmMeetings) {
+			CrmMeetingService crmMeetings, TeamMeetingService teamMeetings, MeetingNotesService meetingNotes,
+			MicrosoftMeetingService microsoftMeetings, com.crm.crm_backend.calendar.application.ZoomService zoom) {
+		this.zoom = zoom;
+		this.microsoftMeetings = microsoftMeetings;
+		this.meetingNotes = meetingNotes;
+		this.teamMeetings = teamMeetings;
 		this.crmMeetings = crmMeetings;
 		this.push = push;
 		this.health = health;
@@ -88,9 +104,11 @@ public class CalendarController {
 		return google.status(p);
 	}
 
+	/** {@code meet=true} also asks Google for read access to Meet transcripts (AI meeting notes). */
 	@GetMapping("/google/oauth/url")
-	public AuthorizeResponse authorizeUrl(@AuthenticationPrincipal UserPrincipal p) {
-		return google.authorizeUrl(p);
+	public AuthorizeResponse authorizeUrl(@AuthenticationPrincipal UserPrincipal p,
+			@RequestParam(defaultValue = "false") boolean meet) {
+		return google.authorizeUrl(p, meet);
 	}
 
 	/**
@@ -194,14 +212,17 @@ public class CalendarController {
 	@PostMapping("/meetings")
 	@ResponseStatus(HttpStatus.CREATED)
 	public EventDetail createMeeting(@AuthenticationPrincipal UserPrincipal p, @RequestBody MeetingRequest body) {
-		return meetings.create(p, body);
+		// A Zoom link (when asked for) is made first, then the meeting is saved to Google or Outlook.
+		return zoom.create(p, body, b -> b != null && microsoftMeetings.ownsCalendar(p, b.calendarId())
+				? microsoftMeetings.create(p, b) : meetings.create(p, b));
 	}
 
 	/** Changes a meeting; scope ALL changes every event of a repeating series. */
 	@PutMapping("/meetings/{id}")
 	public EventDetail updateMeeting(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id,
 			@RequestParam(defaultValue = "ONE") String scope, @RequestBody MeetingRequest body) {
-		return meetings.update(p, id, scope, body);
+		boolean outlook = microsoftMeetings.ownsEvent(p, id);
+		return zoom.update(p, id, scope, body, b -> outlook ? microsoftMeetings.update(p, id, scope, b) : meetings.update(p, id, scope, b));
 	}
 
 	/** Cancels a meeting in Google (and Utessa); scope ALL cancels the whole series. */
@@ -209,7 +230,13 @@ public class CalendarController {
 	@ResponseStatus(HttpStatus.NO_CONTENT)
 	public void deleteMeeting(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id,
 			@RequestParam(defaultValue = "ONE") String scope, @RequestParam(defaultValue = "true") boolean notify) {
-		meetings.delete(p, id, scope, notify);
+		String zoomMeeting = zoom.zoomMeetingOf(p, id, scope);
+		if (microsoftMeetings.ownsEvent(p, id)) {
+			microsoftMeetings.delete(p, id, scope, notify);
+		} else {
+			meetings.delete(p, id, scope, notify);
+		}
+		zoom.afterDelete(p, zoomMeeting, true);
 	}
 
 	@PostMapping("/meetings/{id}/retry")
@@ -217,7 +244,18 @@ public class CalendarController {
 		return meetings.retry(p, id);
 	}
 
-	/** Busy times (no titles) of practice members, as Google shares them with the signed-in person. */
+	/**
+	 * Team meetings (phase 6) the person organized or is invited to, overlapping [from, to); kind filters by type.
+	 * With projectId: every meeting of that project (needs access to the project).
+	 */
+	@GetMapping("/meetings/team")
+	public List<TeamMeeting> teamMeetings(@AuthenticationPrincipal UserPrincipal p,
+			@RequestParam(required = false) String kind, @RequestParam(required = false) UUID projectId,
+			@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+			@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to) {
+		return teamMeetings.list(p, kind, projectId, from, to);
+	}
+
 	/** Meetings linked to a CRM record. kind: patient, opportunity, referral or appointment. */
 	@GetMapping("/meetings/linked")
 	public List<LinkedMeeting> linkedMeetings(@AuthenticationPrincipal UserPrincipal p, @RequestParam String kind,
@@ -239,6 +277,37 @@ public class CalendarController {
 		return Map.of("taskId", crmMeetings.addFollowUp(p, id, body));
 	}
 
+	/* ── AI meeting notes (phase 7) ── */
+
+	@GetMapping("/meetings/{id}/ai-notes")
+	public AiNotesView aiNotes(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		return meetingNotes.view(p, id);
+	}
+
+	/** Looks for Google's transcript now (after the meeting ended). */
+	@PostMapping("/meetings/{id}/ai-notes/check")
+	public AiNotesView checkAiNotes(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		return meetingNotes.checkNow(p, id);
+	}
+
+	/** Saves edits to the draft (nothing is sent anywhere). */
+	@PutMapping("/meetings/{id}/ai-notes")
+	public AiNotesView editAiNotes(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id, @RequestBody AiNotesRequest body) {
+		return meetingNotes.edit(p, id, body);
+	}
+
+	/** Approves the notes: saved to the linked records and ticked action items become tasks. */
+	@PostMapping("/meetings/{id}/ai-notes/approve")
+	public AiNotesApproved approveAiNotes(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id,
+			@RequestBody(required = false) AiNotesRequest body) {
+		return meetingNotes.approve(p, id, body);
+	}
+
+	@PostMapping("/meetings/{id}/ai-notes/discard")
+	public AiNotesView discardAiNotes(@AuthenticationPrincipal UserPrincipal p, @PathVariable UUID id) {
+		return meetingNotes.discard(p, id);
+	}
+
 	/** A Google Meet for a telehealth appointment. */
 	@PostMapping("/appointments/{id}/meeting")
 	@ResponseStatus(HttpStatus.CREATED)
@@ -247,6 +316,7 @@ public class CalendarController {
 		return crmMeetings.forAppointment(p, id, body);
 	}
 
+	/** Busy times (no titles) of practice members, as Google shares them with the signed-in person. */
 	@PostMapping("/freebusy")
 	public List<PersonBusy> freeBusy(@AuthenticationPrincipal UserPrincipal p, @RequestBody FreeBusyRequest body) {
 		return meetings.freeBusy(p, body);

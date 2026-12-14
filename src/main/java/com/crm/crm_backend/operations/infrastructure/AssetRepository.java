@@ -15,4 +15,6 @@ public interface AssetRepository extends JpaRepository<Asset, UUID> {
 	Optional<Asset> findByIdAndOrganizationId(UUID id, UUID organizationId);
 
 	long countByOrganizationId(UUID organizationId);
+
+	List<Asset> findByOrganizationIdAndAssignedStaffIdOrderByAssetTypeAscNameAsc(UUID organizationId, UUID assignedStaffId);
 }

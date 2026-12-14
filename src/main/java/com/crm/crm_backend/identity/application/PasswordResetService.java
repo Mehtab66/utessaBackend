@@ -62,8 +62,11 @@ public class PasswordResetService {
 	@Value("${app.frontend-url:${billing.frontend-url:http://localhost:5173}}")
 	private String frontendUrl;
 
+	private final SessionService sessions;
+
 	public PasswordResetService(JdbcTemplate jdbc, UserRepository users, PasswordEncoder encoder, PasswordChangeTracker tracker,
-			@Autowired(required = false) JavaMailSender mail) {
+			@Autowired(required = false) JavaMailSender mail, SessionService sessions) {
+		this.sessions = sessions;
 		this.jdbc = jdbc;
 		this.users = users;
 		this.encoder = encoder;
@@ -118,6 +121,7 @@ public class PasswordResetService {
 				encoder.encode(password), Timestamp.from(now), Timestamp.from(now), userId);
 		jdbc.update("UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", Timestamp.from(now), userId);
 		tracker.changed(userId, now);
+		sessions.endOthers(userId, null, "PASSWORD_RESET");
 		log.info("Password reset for user {}", userId);
 	}
 

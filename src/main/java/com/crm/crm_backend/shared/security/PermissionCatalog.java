@@ -63,7 +63,8 @@ public final class PermissionCatalog {
 					new Permission("agents", "AI agents", null),
 					new Permission("mktadmin", "Marketing settings, opt-out overrides and audit trail", null))),
 			new Group(null, "Admin rights", List.of(
-					new Permission("crmadmin", "CRM settings, targets, integrations and deletes", null))));
+					new Permission("crmadmin", "CRM settings, targets, integrations and deletes", null),
+					new Permission("incidents", "Review incident reports", "See every report, assign follow-up and close them. Anyone can file a report."))));
 
 	/** Every role always has these (home, inbox, workspace, My profile). */
 	public static final Set<String> ALWAYS = Set.of("dash", "inbox");
@@ -92,13 +93,13 @@ public final class PermissionCatalog {
 	static {
 		DEFAULTS.put("OWNER", EDITABLE);
 		DEFAULTS.put("ADMIN", EDITABLE);
-		DEFAULTS.put("MANAGER", union(CRM_PAGES, OPS_ALL, MKT_ALL, Set.of("timeclock", "tcadmin", "crmadmin", "mktadmin", "projects", "pmadmin")));
+		DEFAULTS.put("MANAGER", union(CRM_PAGES, OPS_ALL, MKT_ALL, Set.of("timeclock", "tcadmin", "crmadmin", "mktadmin", "projects", "pmadmin", "incidents")));
 		DEFAULTS.put("FRONT", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "reviews", "projects")));
 		DEFAULTS.put("CLINICAL", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "projects")));
 		DEFAULTS.put("PROVIDER", union(CRM_PAGES, Set.of("resources", "training", "inventory", "timeclock", "projects")));
 		DEFAULTS.put("BILLING", Set.of("resources", "training", "inventory", "timeclock", "projects"));
 		DEFAULTS.put("OUTREACH", union(MKT_ALL, Set.of("resources", "training", "inventory", "timeclock", "projects")));
-		DEFAULTS.put("HR", Set.of("creds", "staff", "docvault", "resources", "training", "inventory", "timeclock", "tcadmin", "projects"));
+		DEFAULTS.put("HR", Set.of("creds", "staff", "docvault", "resources", "training", "inventory", "timeclock", "tcadmin", "projects", "incidents"));
 		DEFAULTS.put("MEMBER", Set.of("resources", "training", "inventory", "timeclock", "projects"));
 	}
 
