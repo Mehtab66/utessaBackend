@@ -69,14 +69,14 @@ public class AvailityClient implements EligibilityClient {
 	}
 
 	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
-			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:2000}") long pollMs,
+			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:8000}") long pollMs,
 			@Value("${availity.patience-seconds:120}") long patienceSeconds) {
 		this(config, base, tokenUrl, pollMs, patienceSeconds, "");
 	}
 
 	@Autowired
 	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
-			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:2000}") long pollMs,
+			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:8000}") long pollMs,
 			@Value("${availity.patience-seconds:120}") long patienceSeconds, @Value("${availity.https-proxy:}") String httpsProxy) {
 		this.config = config;
 		this.base = base.replaceAll("/+$", "");
@@ -143,11 +143,11 @@ public class AvailityClient implements EligibilityClient {
 					return Answer.problem("FIELDS", "This insurer also needs: " + lacking + ".", false);
 				}
 			} else {
-				form = DEMO; // never anything about the patient
+				form = demo(q.payerId()); // never anything about the patient
 			}
 			return ask(form, q);
 		} catch (RefusedException ex) {
-			log.error("Availity refused our sign-in. Check AVAILITY_CLIENT_ID, AVAILITY_CLIENT_SECRET, AVAILITY_SCOPE and the API subscription.");
+			log.error("The eligibility check did not go through to Availity; the reason is in the error just before this one.");
 			return Answer.problem("KEY", "Utessa's connection to Availity does not work. Please contact Utessa support.", false);
 		} catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();
@@ -158,13 +158,39 @@ public class AvailityClient implements EligibilityClient {
 		}
 	}
 
-	/** Availity's sandbox member with active coverage (Michael Smith at Evergreen Choice Health). Made up; never anything about the patient. */
-	private static final Map<String, String> DEMO = Map.ofEntries(Map.entry("payerIdentifier", "EGCH01"), Map.entry("providerNpi", "2154879631"),
-			Map.entry("providerTaxIdentifier", "345678966"), Map.entry("memberIdentifier", "MBR1001"), Map.entry("patientLastName", "Smith"),
-			Map.entry("patientFirstName", "Michael"), Map.entry("patientBirthDate", "1985-03-12"), Map.entry("asOfDate", "2026-07-21"),
-			Map.entry("subscriberRelationshipCode", "18"), Map.entry("serviceTypes", "30"), Map.entry("patientGender", "Male"), Map.entry("patientState", "FL"),
+	/** Availity's sandbox clinic and the parts every sandbox check shares. Made up; never anything about the patient. */
+	private static final Map<String, String> DEMO = Map.ofEntries(Map.entry("providerNpi", "2154879631"), Map.entry("providerTaxIdentifier", "345678966"),
+			Map.entry("asOfDate", "2026-07-21"), Map.entry("subscriberRelationshipCode", "18"), Map.entry("serviceTypes", "30"), Map.entry("patientState", "FL"),
 			Map.entry("providerLastName", "Smith"), Map.entry("providerType", "Professional"), Map.entry("placeOfServiceCode", "11"),
 			Map.entry("submitterIdentifier", "987654321"));
+
+	/** Sandbox member: payer, member ID, first, last, born, sex. */
+	private record SandboxMember(String payer, String member, String first, String last, String born, String sex) {
+	}
+
+	/** One made-up member per sandbox insurer, each giving a different answer (from Availity's sandbox collection). */
+	private static final Map<String, SandboxMember> SANDBOX_MEMBERS = Map.of(
+			"EGCH01", new SandboxMember("EGCH01", "MBR1001", "Michael", "Smith", "1985-03-12", "Male"), // active
+			"BPHP01", new SandboxMember("BPHP01", "MBR1002", "Sarah", "Johnson", "1990-07-22", "Female"), // coverage ended
+			"SCB001", new SandboxMember("SCB001", "MBR1006", "Maria", "Gomez", "1995-09-30", "Female"), // active, with office visit 99213
+			"NSBP01", new SandboxMember("NSBP01", "NOTFOUND-1001", "Unknown", "Unknown", "1990-01-15", "Male")); // member not found
+
+	/** The sandbox member for the chosen insurer; Evergreen's active member for any other. */
+	private static Map<String, String> demo(String payerId) {
+		SandboxMember m = SANDBOX_MEMBERS.getOrDefault(payerId == null ? "" : payerId.toUpperCase(Locale.ROOT), SANDBOX_MEMBERS.get("EGCH01"));
+		Map<String, String> f = new LinkedHashMap<>();
+		f.put("payerIdentifier", m.payer());
+		f.put("memberIdentifier", m.member());
+		f.put("patientFirstName", m.first());
+		f.put("patientLastName", m.last());
+		f.put("patientBirthDate", m.born());
+		f.put("patientGender", m.sex());
+		f.putAll(DEMO);
+		if ("SCB001".equals(m.payer())) {
+			f.put("procedureCodes", "99213");
+		}
+		return f;
+	}
 
 	/** Availity Extend's field names, and the older names the insurers' rules still use. */
 	private static final Map<String, String> RULE_NAMES = Map.of("payerIdentifier", "payerId", "memberIdentifier", "memberId", "providerTaxIdentifier", "providerTaxId",
@@ -172,17 +198,31 @@ public class AvailityClient implements EligibilityClient {
 
 	private static final String COVERAGES = "/api/v1/coverages";
 
-	private static final List<Payer> SANDBOX_INSURERS = List.of(new Payer("EGCH01", "Evergreen Choice Health (sandbox)"),
-			new Payer("BPHP01", "BluePeak Health Plan (sandbox)"), new Payer("SCB001", "SummitCare Benefits (sandbox)"),
-			new Payer("HVH001", "Harbor View Health (sandbox)"), new Payer("NSBP01", "Northstar Benefit Plan (sandbox)"));
+	private static final List<Payer> SANDBOX_INSURERS = List.of(new Payer("EGCH01", "Evergreen Choice Health (sandbox, active)"),
+			new Payer("BPHP01", "BluePeak Health Plan (sandbox, ended)"), new Payer("SCB001", "SummitCare Benefits (sandbox, active)"),
+			new Payer("NSBP01", "Northstar Benefit Plan (sandbox, not found)"));
 
 	private Answer ask(Map<String, String> form, Question q) throws IOException, InterruptedException {
 		HttpResponse<String> res = send("POST", COVERAGES, body(form));
 		Instant until = Instant.now().plus(patience);
+		String lastId = "";
 		for (int round = 0;; round++) {
+			if (!config.live()) {
+				// Test mode only: Availity's sandbox answers carry made-up members, never a patient. Never logged in live mode.
+				log.info("Availity sandbox reply {}: HTTP {} location={} body={}", round, res.statusCode(), res.headers().firstValue("Location").orElse("-"),
+						res.body() == null ? "" : CrmSupport.truncate(res.body().replaceAll("\\s+", " "), 3000));
+			}
 			JsonNode n = read(res.body());
 			if (res.statusCode() == 429 || res.statusCode() >= 500) {
 				return Answer.problem(String.valueOf(res.statusCode()), "Availity is busy.", true);
+			}
+			if (!config.live() && res.statusCode() == 400 && !lastId.isEmpty() && n != null && "path.identifier".equals(text(n.path("errors").path(0), "field"))
+					&& Instant.now().isBefore(until)) {
+				// Availity's sandbox sometimes does not know its own answer yet: look again a little later
+				Thread.sleep(waitBefore(round, until));
+				log.info("Availity sandbox: looking again with id {}", lastId);
+				res = send("GET", COVERAGES + "/" + URLEncoder.encode(lastId, StandardCharsets.UTF_8), null);
+				continue;
 			}
 			if (n == null || res.statusCode() >= 300) {
 				log.warn("Eligibility check refused: HTTP {}", res.statusCode());
@@ -195,27 +235,29 @@ public class AvailityClient implements EligibilityClient {
 			String id = text(c, "id").isEmpty() ? text(c, "identifier") : text(c, "id");
 			String code = text(c, "statusCode");
 			if (!"0".equals(code) && !"R1".equals(code)) {
-				Answer a = answer(c, code, q);
-				if (!id.isEmpty()) {
-					forget(id);
-				}
-				return a;
+				// Not deleted at Availity: a DELETE is one more billed request, and Availity removes answers by itself after a day
+				return answer(c, code, q);
 			}
 			if (id.isEmpty() || Instant.now().isAfter(until)) {
 				return Answer.problem("SLOW", "The insurer has not answered yet.", true); // sending it again picks up the same request
 			}
-			Thread.sleep(round < 5 ? pollMs : pollMs * 2);
+			Thread.sleep(waitBefore(round, until));
+			lastId = id;
+			if (!config.live()) {
+				log.info("Availity sandbox: looking again with id {}", id);
+			}
 			res = send("GET", COVERAGES + "/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
 		}
 	}
 
-	/** Availity keeps an answer for about a day. Deleting it means less patient data there, and the next check gets a fresh answer. */
-	private void forget(String id) throws InterruptedException {
-		try {
-			send("DELETE", COVERAGES + "/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
-		} catch (IOException | RefusedException ex) {
-			log.info("An answered check was not deleted at Availity; it expires there by itself.");
-		}
+	/**
+	 * Availity bills every request, so we look again rarely: after 8 seconds, then 16, 32 and 64 (with the default poll-ms),
+	 * which is at most 4 looks in two minutes. Most insurers answer within the first wait; the sandbox needs about 8 seconds.
+	 */
+	private long waitBefore(int round, Instant until) {
+		long wait = pollMs << Math.min(round, 6);
+		long left = Math.max(0, until.toEpochMilli() - System.currentTimeMillis());
+		return Math.max(1, Math.min(wait, left));
 	}
 
 	/** Always the basics; the rest only when this insurer asks for it. */
@@ -400,7 +442,8 @@ public class AvailityClient implements EligibilityClient {
 			String what = visits ? name(r.benefit()) : clean(text(x, "level"));
 			boolean percent = text(x, "units").toLowerCase(Locale.ROOT).contains("percent") || "coInsurance".equals(kind) && text(x, "units").isEmpty();
 			String whole = text(x, "total").isEmpty() ? "amount" : "total";
-			add(lines, what, text(x, whole), percent, text(x, whole + "TimePeriod"), r.network());
+			String period = text(x, whole + "TimePeriod").isEmpty() ? text(x, "amountTimePeriod") : text(x, whole + "TimePeriod");
+			add(lines, what, text(x, whole), percent, period, r.network());
 			add(lines, what, text(x, "remaining"), percent, "Remaining", r.network());
 		}
 		return lines.stream().limit(MAX_LINES).toList();
@@ -430,7 +473,8 @@ public class AvailityClient implements EligibilityClient {
 			String raw = text(n, f);
 			if (raw.length() >= 10) {
 				try {
-					return LocalDate.parse(raw.substring(0, 10));
+					LocalDate d = LocalDate.parse(raw.substring(0, 10));
+					return d.getYear() >= 9000 ? null : d; // 9999-12-31 means "no end date"
 				} catch (java.time.DateTimeException ex) {
 					// try the next one
 				}
@@ -544,10 +588,7 @@ public class AvailityClient implements EligibilityClient {
 
 	private HttpResponse<String> once(String method, String path, String form) throws IOException, InterruptedException {
 		HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(60)).header("Authorization", "Bearer " + token())
-				.header("Accept", "application/json");
-		if (form != null) {
-			b.header("Content-Type", "application/json");
-		}
+				.header("Accept", "application/json").header("Content-Type", "application/json"); // on every request, as Availity's own collection sends it
 		return http.send(b.method(method, form == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(form)).build(),
 				HttpResponse.BodyHandlers.ofString());
 	}
@@ -583,8 +624,10 @@ public class AvailityClient implements EligibilityClient {
 	/** The check as JSON. Service types go as a list. */
 	private String body(Map<String, String> form) {
 		Map<String, Object> out = new LinkedHashMap<>(form);
-		if (form.containsKey("serviceTypes")) {
-			out.put("serviceTypes", List.of(form.get("serviceTypes")));
+		for (String list : List.of("serviceTypes", "procedureCodes")) {
+			if (form.containsKey(list)) {
+				out.put(list, List.of(form.get(list)));
+			}
 		}
 		try {
 			return json.writeValueAsString(out);

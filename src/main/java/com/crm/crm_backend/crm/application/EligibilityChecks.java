@@ -165,7 +165,7 @@ public class EligibilityChecks {
 	public List<Payer> payers(UserPrincipal who, String q) {
 		InsuranceService.requireAccess(who);
 		String query = CrmSupport.clean(q);
-		if (!config.live() || query == null || query.length() < 2) {
+		if (!config.on() || query == null || query.length() < 2) { // test mode lists Availity's sandbox insurers
 			return List.of();
 		}
 		return client.payers(CrmSupport.truncate(query, 80));

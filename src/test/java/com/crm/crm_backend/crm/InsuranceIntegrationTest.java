@@ -180,14 +180,14 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 		tokenEnded = true; // and Availity ended our sign-in early
 		checks.drain();
 		assertThat(signIns.get(0)).contains("grant_type=client_credentials").contains("client_id=local-id").contains("client_secret=local%26secret").contains("scope=auth_extend_m2m");
-		// Sent once, looked at twice more, then deleted there
-		assertThat(asked).hasSize(4);
+		// Sent once and looked at twice more; never deleted there (each request is billed)
+		assertThat(asked).hasSize(3);
 		assertThat(asked.get(0)).startsWith("POST /api/v1/coverages ").contains("\"payerIdentifier\":\"AETNA\"").contains("\"providerNpi\":\"" + NPI + "\"")
 				.contains("\"memberIdentifier\":\"W1\"").contains("\"patientFirstName\":\"Ann\"").contains("\"patientLastName\":\"Poe\"")
 				.contains("\"patientBirthDate\":\"1980-02-03\"").contains("\"subscriberRelationshipCode\":\"18\"").contains("\"serviceTypes\":[\"30\"]")
 				.contains("\"asOfDate\":\"" + LocalDate.now() + "\"").doesNotContain("patientGender").endsWith(" null");
 		assertThat(asked.get(1)).startsWith("GET /api/v1/coverages/77");
-		assertThat(asked.get(3)).isEqualTo("DELETE /api/v1/coverages/77");
+		assertThat(asked).noneMatch(a -> a.startsWith("DELETE"));
 
 		JsonNode c = info(r).at("/checks/0");
 		assertThat(c.path("outcome").asText()).isEqualTo("ACTIVE");
@@ -410,6 +410,13 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 		Question real = new Question("AETNA", NPI, null, "Real Clinic", "REAL99", null, new Person("Jane", "Real", LocalDate.of(1975, 5, 5), "F", "TX"), "18", null);
 		assertThat(test.check(real).outcome()).isEqualTo("ACTIVE");
 		assertThat(asked.get(0)).doesNotContain("Real").doesNotContain("REAL99").doesNotContain("1975").contains("\"memberIdentifier\":\"MBR1001\"").endsWith(" null");
+		asked.clear();
+		// Each sandbox insurer gets its own made-up member, so ended and not-found answers can be tried too
+		Question ended = new Question("BPHP01", NPI, null, "Real Clinic", "REAL99", null, real.patient(), "18", null);
+		test.check(ended);
+		assertThat(asked.get(0)).contains("\"payerIdentifier\":\"BPHP01\"").contains("\"memberIdentifier\":\"MBR1002\"").contains("\"patientLastName\":\"Johnson\"")
+				.doesNotContain("Real").doesNotContain("REAL99");
+		assertThat(test.payers("sandbox")).extracting(com.crm.crm_backend.crm.application.EligibilityClient.Payer::id).containsExactly("EGCH01", "BPHP01", "SCB001", "NSBP01");
 		asked.clear();
 		assertThat(client("live", "").check(real).code()).isEqualTo("OFF");
 		tokenCode = 401;
