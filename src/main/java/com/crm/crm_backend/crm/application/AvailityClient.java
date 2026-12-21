@@ -2,7 +2,10 @@ package com.crm.crm_backend.crm.application;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -23,11 +26,13 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.net.AuthenticatedConnectProxy;
 import com.crm.crm_backend.shared.net.SystemTrust;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,7 +57,7 @@ public class AvailityClient implements EligibilityClient {
 	private final long pollMs;
 	private final Duration patience;
 	private final ObjectMapper json = new ObjectMapper();
-	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).sslContext(SystemTrust.sslContext()).build();
+	private final HttpClient http;
 
 	private String token;
 	private Instant tokenUntil = Instant.EPOCH;
@@ -66,11 +71,55 @@ public class AvailityClient implements EligibilityClient {
 	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
 			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:2000}") long pollMs,
 			@Value("${availity.patience-seconds:120}") long patienceSeconds) {
+		this(config, base, tokenUrl, pollMs, patienceSeconds, "");
+	}
+
+	@Autowired
+	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
+			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:2000}") long pollMs,
+			@Value("${availity.patience-seconds:120}") long patienceSeconds, @Value("${availity.https-proxy:}") String httpsProxy) {
 		this.config = config;
 		this.base = base.replaceAll("/+$", "");
 		this.tokenUrl = tokenUrl.trim();
 		this.pollMs = pollMs;
 		this.patience = Duration.ofSeconds(patienceSeconds);
+		this.http = buildHttp(httpsProxy);
+	}
+
+	/** Direct when the proxy URL is empty. Otherwise HTTPS CONNECT through that HTTP proxy, with the same timeouts. */
+	private static HttpClient buildHttp(String httpsProxy) {
+		HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).sslContext(SystemTrust.sslContext());
+		String raw = httpsProxy == null ? "" : httpsProxy.trim();
+		if (raw.isEmpty()) {
+			return builder.build();
+		}
+		URI proxy;
+		try {
+			proxy = URI.create(raw);
+		} catch (IllegalArgumentException ex) {
+			throw new IllegalStateException("AVAILITY_HTTPS_PROXY is not a valid URL.");
+		}
+		if (proxy.getHost() == null || proxy.getHost().isBlank()) {
+			throw new IllegalStateException("AVAILITY_HTTPS_PROXY needs a host and port.");
+		}
+		int port = proxy.getPort() > 0 ? proxy.getPort() : 80;
+		String userInfo = proxy.getUserInfo();
+		if (userInfo != null && !userInfo.isBlank()) {
+			int split = userInfo.indexOf(':');
+			String user = URLDecoder.decode(split < 0 ? userInfo : userInfo.substring(0, split), StandardCharsets.UTF_8);
+			String pass = split < 0 ? "" : URLDecoder.decode(userInfo.substring(split + 1), StandardCharsets.UTF_8);
+			// HttpClient drops Authorization when an Authenticator is set, so CONNECT auth is done by a localhost relay.
+			try {
+				AuthenticatedConnectProxy local = AuthenticatedConnectProxy.start(proxy.getHost(), port, user, pass);
+				builder.proxy(ProxySelector.of(new InetSocketAddress("127.0.0.1", local.port())));
+			} catch (IOException ex) {
+				throw new IllegalStateException("Could not start the local Availity proxy relay.");
+			}
+		} else {
+			builder.proxy(ProxySelector.of(new InetSocketAddress(proxy.getHost(), port)));
+		}
+		log.info("Availity outbound HTTPS is using the configured proxy.");
+		return builder.build();
 	}
 
 	/** Availity refused our sign-in, or our account may not use this API. */
