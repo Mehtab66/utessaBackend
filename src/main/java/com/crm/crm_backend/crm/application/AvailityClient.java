@@ -481,6 +481,13 @@ public class AvailityClient implements EligibilityClient {
 			res = once(method, path, form);
 		}
 		if (res.statusCode() == 401 || res.statusCode() == 403) {
+			String body = res.body() == null ? "" : res.body().toLowerCase(Locale.ROOT);
+			if (body.contains("cloudflare")) {
+				log.error("Availity's firewall (Cloudflare) blocked this server: HTTP {} for {}. Availity blocks servers outside the US; ask Availity support with the Ray ID.",
+						res.statusCode(), path.replaceAll("\\?.*", ""));
+			} else {
+				log.error("Availity refused the request: HTTP {} for {}.", res.statusCode(), path.replaceAll("\\?.*", ""));
+			}
 			throw new RefusedException();
 		}
 		return res;
@@ -516,6 +523,7 @@ public class AvailityClient implements EligibilityClient {
 			throw new IOException("token " + res.statusCode());
 		}
 		if (res.statusCode() >= 300 || n == null || text(n, "access_token").isEmpty()) {
+			log.error("Availity sign-in at {} failed: HTTP {} {}", tokenUrl, res.statusCode(), n == null ? "" : text(n, "error"));
 			throw new RefusedException();
 		}
 		token = text(n, "access_token");
