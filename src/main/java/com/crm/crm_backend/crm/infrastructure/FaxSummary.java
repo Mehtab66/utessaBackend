@@ -49,4 +49,18 @@ public interface FaxSummary {
 	String getCreatedByName();
 
 	Instant getCreatedAt();
+
+	String getErrorText();
+
+	Instant getFinishedAt();
+
+	UUID getReferralId();
+
+	Instant getReceivedAt();
+
+	UUID getSplitFromId();
+
+	String getClosedReason();
+
+	String getSource();
 }

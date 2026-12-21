@@ -56,6 +56,7 @@ public class PatientService {
 	private final TaskService taskService;
 	private final IntegrationService integrationService;
 	private final CrmSupport support;
+	private final ReferralShares shares;
 
 	public PatientService(
 			PatientRepository repository,
@@ -63,8 +64,10 @@ public class PatientService {
 			OpportunityRepository opportunityRepository,
 			TaskService taskService,
 			IntegrationService integrationService,
-			CrmSupport support
+			CrmSupport support,
+			ReferralShares shares
 	) {
+		this.shares = shares;
 		this.repository = repository;
 		this.activityRepository = activityRepository;
 		this.opportunityRepository = opportunityRepository;
@@ -220,13 +223,13 @@ public class PatientService {
 			}
 		}
 		Patient patient = new Patient();
-		patient.setCreatedByUserId(principal.userId());
+		patient.setCreatedByUserId(principal == null ? null : principal.userId());
 		apply(patient, request);
 		// "Converted" means they are a patient: keep the record type in step with the status.
 		if (patient.getLeadStatus() == LeadStatus.CONVERTED) {
 			patient.setLifecycleStage(Lifecycle.PATIENT);
 		}
-		if (patient.getOwnerUserId() == null) {
+		if (patient.getOwnerUserId() == null && principal != null) {
 			patient.setOwnerUserId(principal.userId());
 			patient.setOwnerName(support.actorName(principal));
 		}
@@ -453,7 +456,11 @@ public class PatientService {
 	@Transactional
 	public void delete(UserPrincipal principal, UUID id) {
 		support.requireAdmin(principal);
-		repository.delete(support.requirePatient(id));
+		Patient patient = support.requirePatient(id);
+		if (shares.hasPatient(support.orgId(), id)) {
+			throw ApiException.conflict("This person has a referral that is shared with another practice, so the record must stay.");
+		}
+		repository.delete(patient);
 	}
 
 	// ── shared with call desk / appointments ────────────────────────────

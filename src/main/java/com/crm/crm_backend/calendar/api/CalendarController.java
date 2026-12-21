@@ -107,8 +107,8 @@ public class CalendarController {
 	/** {@code meet=true} also asks Google for read access to Meet transcripts (AI meeting notes). */
 	@GetMapping("/google/oauth/url")
 	public AuthorizeResponse authorizeUrl(@AuthenticationPrincipal UserPrincipal p,
-			@RequestParam(defaultValue = "false") boolean meet) {
-		return google.authorizeUrl(p, meet);
+			@RequestParam(defaultValue = "false") boolean meet, @RequestParam(defaultValue = "false") boolean mail) {
+		return google.authorizeUrl(p, meet, mail);
 	}
 
 	/**

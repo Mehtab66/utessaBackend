@@ -1121,7 +1121,7 @@ public class TaskService {
 		switch (wanted) {
 			case "PATIENT" -> {
 				if (!support.canLinkPatients(p)) {
-					throw ApiException.forbidden("Linking a patient needs the CRM module and access to patients.");
+					throw ApiException.forbidden("Linking a patient needs Patient Access and permission to patients.");
 				}
 				Patient pt = patients.findByIdAndOrganizationId(id, org).orElseThrow(() -> ApiException.badRequest("That patient wasn't found."));
 				t.setLinkLabel(PmSupport.clean(patientName(pt), 200));

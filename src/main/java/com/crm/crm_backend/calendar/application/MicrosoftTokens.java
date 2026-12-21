@@ -91,7 +91,10 @@ public class MicrosoftTokens {
 			return needsReconnect(c, "Microsoft sign-in is missing. Connect again.");
 		}
 		try {
-			JsonNode token = client.refresh(refresh);
+			boolean mail = MicrosoftClient.hasMail(c.getScopes());
+			boolean send = MicrosoftClient.hasSend(c.getScopes());
+			JsonNode token = c.isTeam() ? client.refreshTeamMail(refresh)
+					: send ? client.refresh(refresh, mail, true) : mail ? client.refresh(refresh, true) : client.refresh(refresh);
 			apply(c, token);
 			c.setLastError(null);
 			connections.save(c);

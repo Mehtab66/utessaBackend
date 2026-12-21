@@ -328,6 +328,10 @@ public class TeamService {
 			throw ApiException.badRequest("Nothing to change.");
 		}
 		boolean want = r.requireTwoStep();
+		if (!want && Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM network_practices WHERE organization_id = ? AND status <> 'REJECTED')",
+				Boolean.class, p.organizationId()))) {
+			throw ApiException.badRequest("Practices in the Utessa referral network must use two-step sign-in.");
+		}
 		if (want && !twoStep.enabled(p.userId())) {
 			throw ApiException.badRequest("Turn on two-step sign-in for yourself first (My profile → Sign-in and security).");
 		}

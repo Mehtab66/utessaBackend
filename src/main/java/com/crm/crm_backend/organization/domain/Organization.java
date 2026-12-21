@@ -57,6 +57,10 @@ public class Organization {
 	@Column(name = "onboarding_done", nullable = false)
 	private boolean onboardingDone;
 
+	/** Keeps the referral pages without a paid plan: a free account, or a practice in the referral network. */
+	@Column(name = "referrals_free", nullable = false)
+	private boolean referralsFree;
+
 	@ElementCollection(fetch = FetchType.EAGER)
 	@CollectionTable(name = "organization_services", joinColumns = @JoinColumn(name = "organization_id"))
 	@Column(name = "service")

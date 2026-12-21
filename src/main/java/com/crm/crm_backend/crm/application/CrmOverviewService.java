@@ -162,8 +162,8 @@ public class CrmOverviewService {
 						opps.stream().filter(o -> o.getStage() == s).map(CrmOverviewService::value).reduce(BigDecimal.ZERO, BigDecimal::add)))
 				.toList();
 		List<CountItem> referralStatus = Arrays.stream(ReferralStatus.values())
-				.map(s -> new CountItem(s.name(), CrmSupport.humanize(s),
-						referrals.stream().filter(r -> r.getStatus() == s).count()))
+				.map(s -> new CountItem(s.name(), s.label(), referrals.stream().filter(r -> r.getStatus() == s).count()))
+				.filter(i -> i.count() > 0)
 				.toList();
 
 		List<TrendPoint> trend = new ArrayList<>();

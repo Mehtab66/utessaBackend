@@ -39,6 +39,10 @@ public class ReferralPartner extends CrmAuditedEntity {
 	private String state;
 	private String zip;
 
+	/** The partner's own Utessa practice, when it has one. */
+	@Column(name = "network_org_id")
+	private UUID networkOrgId;
+
 	@Column(name = "owner_user_id")
 	private UUID ownerUserId;
 

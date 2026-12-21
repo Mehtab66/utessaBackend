@@ -55,8 +55,24 @@ public class ModuleAccessInterceptor implements HandlerInterceptor {
 			// Public callbacks and platform staff: RoleGuard / security config decide.
 			return true;
 		}
+		if (module == BillingModule.CRM && isReferralPath(request.getRequestURI())
+				&& entitlements.forOrganization(p.organizationId()).referralsOnly()) {
+			return true;
+		}
 		entitlements.requireModule(p.organizationId(), module);
 		return true;
+	}
+
+	/** What an account without a paid plan may use. The web form needs the fax inbox, so it is not here. */
+	private static final List<String> REFERRAL_PATHS = List.of("referrals", "referral-partners", "network", "patients", "tasks", "team", "search");
+
+	static boolean isReferralPath(String path) {
+		if (path == null || !path.startsWith("/api/v1/crm/") || path.startsWith("/api/v1/crm/referrals/web-form") || path.contains("..") || path.contains(";")
+				|| path.contains("//")) {
+			return false;
+		}
+		String first = path.substring("/api/v1/crm/".length()).split("/", 2)[0];
+		return REFERRAL_PATHS.contains(first);
 	}
 
 	static BillingModule moduleFor(String path) {

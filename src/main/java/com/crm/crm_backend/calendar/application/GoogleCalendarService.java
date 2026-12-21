@@ -63,6 +63,12 @@ public class GoogleCalendarService {
 	private final CalendarSettingsService settings;
 	private final CalendarAudit audit;
 	private final GooglePushService push;
+	private org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setTeamMail(org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail) {
+		this.teamMail = teamMail;
+	}
 
 	public GoogleCalendarService(GoogleConfig config, GoogleClient client, GoogleTokens tokens, TokenCipher cipher,
 			CalConnectionRepository connections, CalCalendarRepository calendars, CalEventRepository events,
@@ -119,6 +125,11 @@ public class GoogleCalendarService {
 
 	/** {@code meetTranscripts}: also ask to read Meet transcripts (phase 7, only once the practice turned on AI notes). */
 	public AuthorizeResponse authorizeUrl(UserPrincipal p, boolean meetTranscripts) {
+		return authorizeUrl(p, meetTranscripts, false);
+	}
+
+	/** {@code gmail}: also ask to read Gmail (Inbox). Keeps Meet access when the person already granted it. */
+	public AuthorizeResponse authorizeUrl(UserPrincipal p, boolean meetTranscripts, boolean gmail) {
 		RoleGuard.requireOrgAccess(p, PERM);
 		if (meetTranscripts && !settings.aiRules(p.organizationId()).active()) {
 			throw ApiException.forbidden("Your practice has not turned on AI meeting notes.");
@@ -132,7 +143,9 @@ public class GoogleCalendarService {
 				p.userId().toString(),
 				String.valueOf(Instant.now().getEpochSecond() + STATE_TTL_SECONDS),
 				HexFormat.of().formatHex(nonce)));
-		return new AuthorizeResponse(meetTranscripts ? client.authorizeUrl(state, p.email(), true) : client.authorizeUrl(state, p.email()));
+		String url = gmail ? client.authorizeUrl(state, p.email(), meetTranscripts, true)
+				: meetTranscripts ? client.authorizeUrl(state, p.email(), true) : client.authorizeUrl(state, p.email());
+		return new AuthorizeResponse(url);
 	}
 
 	/** Result shown in the sign-in popup. */
@@ -155,7 +168,7 @@ public class GoogleCalendarService {
 		UUID orgId;
 		UUID userId;
 		try {
-			if (parts.length < 5 || !"gcal".equals(parts[0])) {
+			if (parts.length < 5 || !("gcal".equals(parts[0]) || TeamMailConnector.GOOGLE_STATE.equals(parts[0]))) {
 				return new CallbackResult(false, "The Google sign-in link was not valid. Start again from Utessa.");
 			}
 			if (Long.parseLong(parts[3]) < Instant.now().getEpochSecond()) {
@@ -173,7 +186,12 @@ public class GoogleCalendarService {
 		if (!config.isConfigured() || !settings.googleEnabled(orgId)) {
 			return new CallbackResult(false, "Your practice has turned off Google Calendar connections.");
 		}
-		return withTenant(orgId, userId, membership.getRole().name(), () -> connect(orgId, userId, code));
+		TeamMailConnector team = TeamMailConnector.GOOGLE_STATE.equals(parts[0]) && teamMail != null ? teamMail.getIfAvailable() : null;
+		if (TeamMailConnector.GOOGLE_STATE.equals(parts[0]) && team == null) {
+			return new CallbackResult(false, "Team mailboxes are not available.");
+		}
+		return withTenant(orgId, userId, membership.getRole().name(),
+				() -> team != null ? team.connectTeamMailbox(GOOGLE, orgId, userId, code) : connect(orgId, userId, code));
 	}
 
 	private CallbackResult connect(UUID orgId, UUID userId, String code) {
@@ -231,7 +249,8 @@ public class GoogleCalendarService {
 		audit.record(orgId, userId, userId, CalendarAudit.CONNECTED,
 				(c.getAccountEmail() == null ? "Google account" : c.getAccountEmail())
 						+ (c.getHostedDomain() == null ? " (personal Google account)" : " (Google Workspace: " + c.getHostedDomain() + ")"));
-		return new CallbackResult(true, "Google Calendar is connected"
+		boolean gmail = granted.contains(GoogleClient.SCOPE_GMAIL_READ);
+		return new CallbackResult(true, (gmail ? "Gmail and Google Calendar are connected" : "Google Calendar is connected")
 				+ (c.getAccountEmail() == null ? "." : " as " + c.getAccountEmail() + "."));
 	}
 

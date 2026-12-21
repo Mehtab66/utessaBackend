@@ -223,6 +223,27 @@ public class TaskService {
 		return saved;
 	}
 
+	/** Automatic referral tasks start with this, so they can be closed when the referral moves on. */
+	public static final String REFERRAL_PREFIX = "Referral: ";
+
+	/** The referral moved on: its open automatic tasks are done. Tasks people made themselves stay. */
+	@Transactional
+	public void completeReferralTasks(UserPrincipal principal, UUID patientId, UUID referralId) {
+		List<CrmTask> open = repository.findByOrganizationIdAndPatientIdAndStatusInOrderByDueAtAsc(support.orgId(), patientId, OPEN)
+				.stream().filter(t -> referralId.equals(t.getReferralId()) && t.getTitle().startsWith(REFERRAL_PREFIX)).toList();
+		if (open.isEmpty()) {
+			return;
+		}
+		String actor = support.actorName(principal);
+		for (CrmTask task : open) {
+			task.setStatus(TaskStatus.DONE);
+			task.setCompletedAt(Instant.now());
+			task.setCompletedByName(actor);
+		}
+		repository.saveAll(open);
+		syncFollowUp(patientId);
+	}
+
 	/** Closes the automatic speed-to-lead task once the lead has actually been contacted. */
 	@Transactional
 	public void completeFirstContact(UserPrincipal principal, UUID patientId) {

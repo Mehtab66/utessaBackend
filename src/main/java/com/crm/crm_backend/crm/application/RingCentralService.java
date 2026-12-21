@@ -930,7 +930,7 @@ public class RingCentralService {
 		return null;
 	}
 
-	private static String formatPhone(String ten) {
+	public static String formatPhone(String ten) {
 		if (ten == null || ten.length() != 10) {
 			return ten == null ? "Unknown caller" : ten;
 		}

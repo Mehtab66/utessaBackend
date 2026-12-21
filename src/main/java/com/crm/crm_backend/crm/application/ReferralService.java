@@ -10,6 +10,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,8 +21,8 @@ import com.crm.crm_backend.crm.api.dto.ReferralDtos.PartnerRequest;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.PartnerResponse;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralRequest;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralResponse;
-import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralStatusRequest;
 import com.crm.crm_backend.crm.domain.ActivityType;
+import com.crm.crm_backend.crm.domain.Appointment;
 import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
@@ -36,8 +38,8 @@ import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 /**
- * Referral management: referring partners (physicians, practices, facilities) and the
- * inbound referral work queue (review -> insurance -> authorization -> scheduled -> seen).
+ * Referral partners and the referral record itself: create, edit, list and the one place that changes a
+ * status ({@link #move}). The steps staff take are in {@link ReferralFlowService}.
  */
 @Service
 public class ReferralService {
@@ -50,6 +52,12 @@ public class ReferralService {
 	private final PatientService patientService;
 	private final TaskService taskService;
 	private final CrmSupport support;
+	private final ReferralTimes times;
+	private final JdbcTemplate jdbc;
+	private final ReferralLinks links;
+	private final ReferralShares shares;
+	private final NetworkPractices practices;
+	private final ApplicationEventPublisher events;
 
 	public ReferralService(
 			ReferralRepository repository,
@@ -59,8 +67,20 @@ public class ReferralService {
 			FaxRepository faxRepository,
 			PatientService patientService,
 			TaskService taskService,
-			CrmSupport support
+			CrmSupport support,
+			ReferralTimes times,
+			JdbcTemplate jdbc,
+			ReferralLinks links,
+			ReferralShares shares,
+			NetworkPractices practices,
+			ApplicationEventPublisher events
 	) {
+		this.shares = shares;
+		this.practices = practices;
+		this.events = events;
+		this.links = links;
+		this.times = times;
+		this.jdbc = jdbc;
 		this.repository = repository;
 		this.partnerRepository = partnerRepository;
 		this.patientRepository = patientRepository;
@@ -69,6 +89,14 @@ public class ReferralService {
 		this.patientService = patientService;
 		this.taskService = taskService;
 		this.support = support;
+	}
+
+	/** A status changed. Published in the same transaction, for the other practice of a shared referral. */
+	public record StatusMoved(UserPrincipal principal, Referral referral, ReferralStatus before, String source, String subject) {
+	}
+
+	/** Staff corrected the details. */
+	public record DetailsChanged(UserPrincipal principal, Referral referral, List<ReferralField.Change> changes) {
 	}
 
 	// ── partners ────────────────────────────────────────────────────────
@@ -81,11 +109,12 @@ public class ReferralService {
 		Map<UUID, List<Referral>> byPartner = referrals.stream()
 				.filter(r -> r.getReferralPartnerId() != null)
 				.collect(Collectors.groupingBy(Referral::getReferralPartnerId));
+		Map<UUID, String> onUtessa = practices.verified();
 		Map<UUID, Long> patientsByPartner = patientRepository.findByOrganizationIdOrderByCreatedAtDesc(orgId).stream()
 				.filter(p -> p.getReferralPartnerId() != null)
 				.collect(Collectors.groupingBy(Patient::getReferralPartnerId, Collectors.counting()));
 		return partnerRepository.findByOrganizationIdOrderByNameAsc(orgId).stream()
-				.map(p -> toPartner(p, byPartner.getOrDefault(p.getId(), List.of()), patientsByPartner.getOrDefault(p.getId(), 0L)))
+				.map(p -> toPartner(p, byPartner.getOrDefault(p.getId(), List.of()), patientsByPartner.getOrDefault(p.getId(), 0L), onUtessa))
 				.toList();
 	}
 
@@ -98,7 +127,7 @@ public class ReferralService {
 			partner.setOwnerUserId(principal.userId());
 			partner.setOwnerName(support.actorName(principal));
 		}
-		return toPartner(partnerRepository.save(partner), List.of(), 0);
+		return toPartner(partnerRepository.save(partner), List.of(), 0, practices.verified());
 	}
 
 	@Transactional
@@ -111,7 +140,7 @@ public class ReferralService {
 				.stream().filter(r -> id.equals(r.getReferralPartnerId())).toList();
 		long patients = patientRepository.findByOrganizationIdOrderByCreatedAtDesc(support.orgId()).stream()
 				.filter(p -> id.equals(p.getReferralPartnerId())).count();
-		return toPartner(saved, referrals, patients);
+		return toPartner(saved, referrals, patients, practices.verified());
 	}
 
 	@Transactional
@@ -175,37 +204,66 @@ public class ReferralService {
 			if (!"IN".equals(fax.getDirection())) {
 				throw ApiException.badRequest("Only a received fax can become a referral.");
 			}
+			if ("SPLIT".equals(fax.getStatus()) || "NOT_NEEDED".equals(fax.getStatus())) {
+				throw ApiException.conflict("This fax was split or marked as not needed. Refresh the page.");
+			}
+		}
+		boolean outbound = "OUTBOUND".equalsIgnoreCase(request.direction());
+		if (outbound && request.patientId() == null) {
+			throw ApiException.badRequest("Choose the patient you are referring.");
 		}
 		Patient patient = resolvePatient(principal, request, partner);
 
 		Referral referral = new Referral();
 		referral.setPatientId(patient.getId());
+		referral.setDirection(outbound ? "OUTBOUND" : "INBOUND");
+		referral.setStatus(outbound ? ReferralStatus.DRAFT : ReferralStatus.RECEIVED);
 		apply(referral, request);
+		if (outbound && (referral.getServiceRequested() == null || referral.getReason() == null)) {
+			throw ApiException.badRequest("Enter the service and the reason.");
+		}
+		if (outbound && partner == null && referral.getOfficeName() == null) {
+			throw ApiException.badRequest("Choose the specialist's office.");
+		}
+		if (referral.getInsurancePayer() == null) {
+			referral.setInsurancePayer(patient.getInsurancePayer());
+		}
+		if (referral.getMemberId() == null) {
+			referral.setMemberId(patient.getInsuranceMemberId());
+		}
 		if (fax != null) {
 			referral.setSourceFaxId(fax.getId());
-		}
-		if (referral.getDueOn() == null) {
-			referral.setDueOn(referral.getReceivedOn().plusDays(referral.getPriority() == Priority.URGENT ? 1 : 3));
+			if (referral.getOfficeFax() == null && (partner == null || partner.getFax() == null)) {
+				referral.setOfficeFax(fax.getFaxNumber());
+			}
 		}
 		if (referral.getAssignedUserId() == null) {
-			UUID assignee = patient.getOwnerUserId() != null ? patient.getOwnerUserId() : principal.userId();
+			UUID assignee = outbound || patient.getOwnerUserId() == null ? principal.userId() : patient.getOwnerUserId();
 			referral.setAssignedUserId(assignee);
 			referral.setAssignedName(support.memberName(assignee));
 		}
-		Referral saved = repository.save(referral);
+		referral.setStatusChangedAt(Instant.now());
+		if (referral.getDueOn() == null) {
+			referral.setDueOn(times.dueOn(referral));
+		}
+		Referral saved = repository.saveAndFlush(referral);
+		recordEvent(principal, null, saved, null, "STAFF");
+		if (fax != null && fax.isWebForm() && !outbound) {
+			links.formBecameReferral(support.orgId(), fax.getId(), saved.getId());
+		}
 
 		if (partner != null) {
 			partner.setLastTouchAt(Instant.now());
 			partnerRepository.save(partner);
 		}
-		String from = partner != null ? partner.getName()
+		String office = partner != null ? partner.getName() : saved.getOfficeName() != null ? saved.getOfficeName()
 				: saved.getReferringProviderName() != null ? saved.getReferringProviderName() : "an outside provider";
 		support.log(principal, ActivityType.SYSTEM, patient.getId(), null, saved.getId(),
-				(fax != null ? "Referral received by fax from " : "Referral received from ") + from,
+				outbound ? "Referral to " + office + " created" : (fax != null ? fax.isWebForm() ? "Referral received by web form from " : "Referral received by fax from " : "Referral received from ") + office,
 				saved.getServiceRequested() == null ? saved.getReason() : "Requested: " + saved.getServiceRequested());
 		if (fax != null && fax.getPatientId() == null) {
-			// file the fax to the referred patient (a fax already filed elsewhere — e.g. a batch with
-			// several patients — keeps its first patient and is just linked)
+			// file the fax to the referred patient (a fax already filed elsewhere, e.g. a batch with
+			// several patients, keeps its first patient and is just linked)
 			fax.setPatientId(patient.getId());
 			fax.setDocumentType("Referral");
 			fax.setStatus("FILED");
@@ -213,73 +271,189 @@ public class ReferralService {
 			fax.setFiledByName(support.actorName(principal));
 			faxRepository.save(fax);
 		}
-		ZoneId zone = ZoneId.systemDefault();
-		taskService.createSystemTask(principal, patient.getId(), null, saved.getId(),
-				"Process referral: verify insurance & schedule " + patient.getFullName(), "INSURANCE_VERIFICATION",
-				saved.getPriority(), saved.getDueOn().atTime(LocalTime.of(9, 0)).atZone(zone).toInstant(),
-				saved.getAssignedUserId());
+		if (!outbound) {
+			taskService.createSystemTask(principal, patient.getId(), null, saved.getId(),
+					TaskService.REFERRAL_PREFIX + "accept or decline " + patient.getFullName(), "FOLLOW_UP",
+					saved.getPriority(), morningOf(saved.getDueOn()), saved.getAssignedUserId());
+		}
 		return toResponse(saved);
 	}
 
+	/** Edits the details. The direction and the status only change through the steps. */
 	@Transactional
 	public ReferralResponse update(UserPrincipal principal, UUID id, ReferralRequest request) {
 		support.require(principal, "referrals");
-		Referral referral = require(id);
+		Referral referral = lock(id);
 		if (request.referralPartnerId() != null) {
 			support.requirePartner(request.referralPartnerId());
 		}
+		boolean shared = shares.of(support.orgId(), id) != null;
+		if (shared && !Objects.equals(request.referralPartnerId(), referral.getReferralPartnerId())) {
+			throw ApiException.badRequest("This referral is shared with the other practice in Utessa, so the office can't be changed.");
+		}
 		if (request.patientId() != null && !request.patientId().equals(referral.getPatientId())) {
+			if (shared) {
+				throw ApiException.badRequest("This referral is shared with the other practice in Utessa, so the patient can't be changed. Cancel it and send a new one.");
+			}
 			support.requirePatient(request.patientId());
 			referral.setPatientId(request.patientId());
+			// The other office must not see a different patient through a link it already has
+			links.revoke(support.orgId(), id);
 		}
-		ReferralStatus before = referral.getStatus();
+		if (referral.isOutbound() && !Objects.equals(request.referralPartnerId(), referral.getReferralPartnerId())
+				&& referral.getStatus() != ReferralStatus.DRAFT) {
+			throw ApiException.badRequest("This referral was already sent. Use “Send to another specialist” instead.");
+		}
+		String emailBefore = referral.getOfficeEmail();
+		Map<ReferralField, String> before = ReferralField.values(referral);
 		apply(referral, request);
-		trackClose(referral, before);
-		Referral saved = repository.save(referral);
-		if (before != saved.getStatus()) {
-			logStatus(principal, saved, before, null);
+		if (emailBefore != null && !emailBefore.equalsIgnoreCase(String.valueOf(referral.getOfficeEmail()))) {
+			links.revoke(support.orgId(), id);
 		}
-		return toResponse(saved);
+		support.log(principal, ActivityType.SYSTEM, referral.getPatientId(), null, referral.getId(), "Referral details changed", null);
+		return toResponse(saveDetails(principal, referral, before));
 	}
 
+	/** Saves changed details; when the other practice has this referral in Utessa it gets the ones both share. */
+	Referral saveDetails(UserPrincipal principal, Referral r, Map<ReferralField, String> before) {
+		Referral saved = repository.saveAndFlush(r);
+		events.publishEvent(new DetailsChanged(principal, saved, ReferralField.changes(before, saved)));
+		return saved;
+	}
+
+	/** Gives the ticked referrals to one person (or nobody). */
 	@Transactional
-	public ReferralResponse changeStatus(UserPrincipal principal, UUID id, ReferralStatusRequest request) {
+	public void changeOwner(UserPrincipal principal, List<UUID> ids, UUID userId) {
 		support.require(principal, "referrals");
-		Referral referral = require(id);
-		ReferralStatus before = referral.getStatus();
-		if (before == request.status()) {
-			return toResponse(referral);
+		String name = support.memberName(userId);
+		for (UUID id : ids) {
+			Referral r = lock(id);
+			if (Objects.equals(r.getAssignedUserId(), userId)) {
+				continue;
+			}
+			r.setAssignedUserId(userId);
+			r.setAssignedName(name);
+			repository.save(r);
+			support.log(principal, ActivityType.SYSTEM, r.getPatientId(), null, r.getId(),
+					name == null ? "Owner removed" : "Owner changed to " + name, null);
 		}
-		referral.setStatus(request.status());
-		if (!referral.isOpen()) {
-			referral.setClosedReason(CrmSupport.clean(request.closedReason()));
-		}
-		trackClose(referral, before);
-		Referral saved = repository.save(referral);
-		logStatus(principal, saved, before, CrmSupport.clean(request.note()));
-		return toResponse(saved);
 	}
 
-	/** Automation hook used by appointments: only moves an open referral forward. */
-	public void advance(UserPrincipal principal, UUID referralId, ReferralStatus target) {
-		if (referralId == null) {
+	// ── status changes ──────────────────────────────────────────────────
+
+	/**
+	 * The only place a referral's status changes. Sets the next due date, saves the time and source of the
+	 * change, writes the history line and closes the automatic tasks of the step that is done.
+	 */
+	Referral move(UserPrincipal principal, Referral r, ReferralStatus to, String source, String subject, String note) {
+		return move(principal, null, r, to, source, subject, note);
+	}
+
+	/** {@code actor}: who did it when it was not a user, e.g. "Anna Cole (Heart Center)". */
+	Referral move(UserPrincipal principal, String actor, Referral r, ReferralStatus to, String source, String subject, String note) {
+		ReferralStatus before = r.getStatus();
+		r.setStatus(to);
+		if (before != to) {
+			r.setPrivateStepId(null);
+			r.setPrivateStep(null);
+		}
+		r.setStatusChangedAt(Instant.now());
+		r.setClosedAt(null);
+		if (!r.isOpen()) {
+			r.setClosedAt(Instant.now());
+		}
+		r.setDueOn(times.dueOn(r));
+		if (to == ReferralStatus.SEEN && before != to && r.getAuthorizationVisits() != null) {
+			r.setAuthorizationVisitsUsed(r.getAuthorizationVisitsUsed() + 1);
+		}
+		Referral saved = repository.saveAndFlush(r);
+		recordEvent(principal, actor, saved, before, source);
+		if (to == ReferralStatus.CANCELLED) {
+			links.revoke(saved.getOrganizationId(), saved.getId());
+		}
+		String how = sourceLabel(source);
+		String body = CrmSupport.clean((note == null ? "" : note + "\n") + (how == null ? "" : how));
+		logAs(principal, actor, ActivityType.STATUS_CHANGE, saved, subject == null ? to.label() : subject, body);
+		if (!"FAX_REPORT".equals(source)) {
+			taskService.completeReferralTasks(principal, saved.getPatientId(), saved.getId());
+		}
+		events.publishEvent(new StatusMoved(principal, saved, before, source, subject));
+		return saved;
+	}
+
+	/** History line; changes made by Utessa itself are signed "Utessa". */
+	void logAs(UserPrincipal principal, ActivityType type, Referral r, String subject, String body) {
+		logAs(principal, null, type, r, subject, body);
+	}
+
+	void logAs(UserPrincipal principal, String actor, ActivityType type, Referral r, String subject, String body) {
+		var a = support.log(principal, type, r.getPatientId(), null, r.getId(), subject, body);
+		if (principal == null) {
+			a.setActorName(actor == null ? "Utessa" : actor);
+			support.save(a);
+		}
+	}
+
+	private void recordEvent(UserPrincipal principal, String actor, Referral r, ReferralStatus before, String source) {
+		jdbc.update("INSERT INTO crm_referral_events (id, organization_id, referral_id, from_status, to_status, source, actor_user_id, actor_name) "
+				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", UUID.randomUUID(), r.getOrganizationId(), r.getId(), before == null ? null : before.name(),
+				r.getStatus().name(), source, principal == null ? null : principal.userId(),
+				principal == null ? actor == null ? "Utessa" : actor : support.actorName(principal));
+	}
+
+	static String sourceLabel(String source) {
+		return switch (source == null ? "" : source) {
+			case "STAFF_CALL" -> "Entered by your staff after a call";
+			case "RETURNED_FAX" -> "From a returned fax";
+			case "PATIENT" -> "The patient told us";
+			case "FAX_REPORT" -> "Fax delivery report";
+			case "OFFICE_LINK" -> "Confirmed by the other office with the secure link";
+			case "NETWORK" -> "From the other practice in Utessa";
+			case "APPOINTMENT" -> "Updated from the appointment";
+			default -> null;
+		};
+	}
+
+	/** Keeps the referral in step with its appointment: booked, moved, done, missed or cancelled. */
+	public void visitChanged(UserPrincipal principal, Appointment a) {
+		if (a.getReferralId() == null) {
 			return;
 		}
-		repository.findByIdAndOrganizationId(referralId, support.orgId()).ifPresent(r -> {
-			if (r.isOpen() && r.getStatus().ordinal() < target.ordinal()) {
-				ReferralStatus before = r.getStatus();
-				r.setStatus(target);
-				trackClose(r, before);
-				repository.save(r);
-				logStatus(principal, r, before, "Updated automatically from the appointment.");
+		shares.lock(a.getReferralId());
+		Referral r = repository.lock(a.getReferralId(), support.orgId()).orElse(null);
+		if (r == null || !r.isOpen() || BEFORE_OR_AFTER_VISIT.contains(r.getStatus())) {
+			return;
+		}
+		switch (a.getStatus()) {
+			case COMPLETED -> move(principal, r, ReferralStatus.SEEN, "APPOINTMENT", "Patient was seen", null);
+			case NO_SHOW -> move(principal, r, ReferralStatus.NO_SHOW, "APPOINTMENT", "Patient did not come", null);
+			case CANCELLED -> {
+				if (r.getStatus() == ReferralStatus.SCHEDULED && a.getStartsAt().equals(r.getAppointmentAt())) {
+					r.setAppointmentAt(null);
+					r.setAppointmentProvider(null);
+					move(principal, r, r.isOutbound() ? ReferralStatus.ACCEPTED : ReferralStatus.CONTACTING_PATIENT, "APPOINTMENT",
+							"Visit cancelled", null);
+				}
 			}
-		});
+			default -> {
+				if (a.isActive()) {
+					boolean same = r.getStatus() == ReferralStatus.SCHEDULED && a.getStartsAt().equals(r.getAppointmentAt());
+					r.setAppointmentAt(a.getStartsAt());
+					r.setAppointmentProvider(a.getProviderName());
+					if (!same) {
+						move(principal, r, ReferralStatus.SCHEDULED, "APPOINTMENT",
+								"Scheduled for " + ReferralPdf.when(a.getStartsAt(), ZoneId.systemDefault()), null);
+					}
+				}
+			}
+		}
 	}
 
-	@Transactional
-	public void delete(UserPrincipal principal, UUID id) {
-		support.require(principal, "referrals");
-		repository.delete(require(id));
+	private static final java.util.Set<ReferralStatus> BEFORE_OR_AFTER_VISIT = java.util.EnumSet.of(
+			ReferralStatus.DRAFT, ReferralStatus.FAX_FAILED, ReferralStatus.DECLINED, ReferralStatus.SEEN, ReferralStatus.REPORT_RECEIVED);
+
+	static Instant morningOf(LocalDate day) {
+		return (day == null ? LocalDate.now() : day).atTime(LocalTime.of(9, 0)).atZone(ZoneId.systemDefault()).toInstant();
 	}
 
 	// ── internals ───────────────────────────────────────────────────────
@@ -297,7 +471,10 @@ public class ReferralService {
 		String lastName = CrmSupport.clean(request.patientLastName());
 		for (Patient p : existing) {
 			if (p.getFirstName() != null && p.getFirstName().equalsIgnoreCase(first)
-					&& Objects.equals(lower(p.getLastName()), lower(lastName))) {
+					&& Objects.equals(lower(p.getLastName()), lower(lastName))
+					// same name and phone but another birth date: a parent and child, not one person
+					&& (p.getDateOfBirth() == null || request.patientDateOfBirth() == null
+							|| p.getDateOfBirth().equals(request.patientDateOfBirth()))) {
 				return p;
 			}
 		}
@@ -308,7 +485,7 @@ public class ReferralService {
 				partner != null ? partner.getName() : CrmSupport.clean(request.referringProviderName()), null,
 				partner == null ? null : partner.getId(), CrmSupport.clean(request.serviceRequested()),
 				CrmSupport.clean(request.referredToProvider()), null, CrmSupport.clean(request.reason()),
-				CrmSupport.clean(request.insurancePayer()), null, null, false, null, null,
+				CrmSupport.clean(request.insurancePayer()), null, CrmSupport.clean(request.memberId()), false, null, null,
 				request.priority() == null ? Priority.MEDIUM : request.priority(),
 				request.assignedUserId(), null, null, null, null, null, null, null, null, null);
 		return patientService.createRecord(principal, lead, true, false);
@@ -316,10 +493,10 @@ public class ReferralService {
 
 	private void apply(Referral r, ReferralRequest req) {
 		r.setReferralPartnerId(req.referralPartnerId());
-		r.setDirection(req.direction() == null || req.direction().isBlank() ? "INBOUND" : req.direction().trim().toUpperCase());
-		if (req.status() != null) {
-			r.setStatus(req.status());
-		}
+		r.setOfficeName(CrmSupport.clean(req.officeName()));
+		r.setOfficeFax(CrmSupport.clean(req.officeFax()));
+		r.setOfficeEmail(CrmSupport.clean(req.officeEmail()));
+		r.setMemberId(CrmSupport.clean(req.memberId()));
 		r.setPriority(req.priority() == null ? Priority.MEDIUM : req.priority());
 		r.setReferringProviderName(CrmSupport.clean(req.referringProviderName()));
 		r.setReferringProviderNpi(CrmSupport.clean(req.referringProviderNpi()));
@@ -331,7 +508,9 @@ public class ReferralService {
 		r.setAuthorizationNumber(CrmSupport.clean(req.authorizationNumber()));
 		r.setAuthorizationExpiresOn(req.authorizationExpiresOn());
 		r.setReceivedOn(req.receivedOn() == null ? (r.getReceivedOn() == null ? LocalDate.now() : r.getReceivedOn()) : req.receivedOn());
-		r.setDueOn(req.dueOn());
+		if (req.dueOn() != null) {
+			r.setDueOn(req.dueOn());
+		}
 		if (req.assignedUserId() != null || r.getId() != null) {
 			r.setAssignedUserId(req.assignedUserId());
 			r.setAssignedName(support.memberName(req.assignedUserId()));
@@ -360,31 +539,16 @@ public class ReferralService {
 		p.setNotes(CrmSupport.clean(r.notes()));
 	}
 
-	private void trackClose(Referral r, ReferralStatus before) {
-		boolean wasOpen = before != ReferralStatus.COMPLETED && before != ReferralStatus.DECLINED
-				&& before != ReferralStatus.CANCELLED;
-		if (wasOpen && !r.isOpen()) {
-			r.setClosedAt(Instant.now());
-		} else if (r.isOpen()) {
-			r.setClosedAt(null);
-			r.setClosedReason(null);
-		}
-	}
-
-	private void logStatus(UserPrincipal principal, Referral r, ReferralStatus before, String note) {
-		String body = r.getClosedReason() != null && !r.isOpen() ? "Reason: " + r.getClosedReason() : null;
-		if (note != null) {
-			body = body == null ? note : body + "\n" + note;
-		}
-		support.log(principal, ActivityType.STATUS_CHANGE, r.getPatientId(), null, r.getId(),
-				"Referral: " + CrmSupport.humanize(before) + " → " + CrmSupport.humanize(r.getStatus()), body);
-	}
-
-	private ReferralResponse toResponse(Referral r) {
+	ReferralResponse toResponse(Referral r) {
 		Patient patient = patientRepository.findById(r.getPatientId()).orElse(null);
 		ReferralPartner partner = r.getReferralPartnerId() == null ? null
 				: partnerRepository.findById(r.getReferralPartnerId()).orElse(null);
 		return CrmMapper.referral(r, patient, partner);
+	}
+
+	Referral lock(UUID id) {
+		shares.lock(id);
+		return repository.lock(id, support.orgId()).orElseThrow(() -> ApiException.notFound("Referral not found."));
 	}
 
 	private Referral require(UUID id) {
@@ -392,7 +556,7 @@ public class ReferralService {
 				.orElseThrow(() -> ApiException.notFound("Referral not found."));
 	}
 
-	private PartnerResponse toPartner(ReferralPartner p, List<Referral> referrals, long patients) {
+	private PartnerResponse toPartner(ReferralPartner p, List<Referral> referrals, long patients, Map<UUID, String> onUtessa) {
 		LocalDate cutoff = LocalDate.now().minusDays(90);
 		long open = referrals.stream().filter(Referral::isOpen).count();
 		long recent = referrals.stream().filter(r -> !r.getReceivedOn().isBefore(cutoff)).count();
@@ -400,13 +564,16 @@ public class ReferralService {
 				p.getId(), p.getName(), p.getPartnerType(), p.getRelationshipStatus(), p.getNpi(), p.getSpecialty(),
 				p.getContactName(), p.getPhone(), p.getFax(), p.getEmail(), p.getStreet(), p.getCity(), p.getState(),
 				p.getZip(), p.getOwnerUserId(), p.getOwnerName(), p.getLastTouchAt(), p.getNotes(),
-				referrals.size(), open, recent, patients, p.getCreatedAt(), p.getUpdatedAt()
+				referrals.size(), open, recent, patients, p.getCreatedAt(), p.getUpdatedAt(),
+				p.getNetworkOrgId() != null && onUtessa.containsKey(p.getNetworkOrgId())
+						|| p.getNpi() != null && onUtessa.containsValue(p.getNpi().trim()) && !p.getNpi().trim().equals(onUtessa.get(p.getOrganizationId()))
 		);
 	}
 
 	private static boolean matches(Referral r, Patient p, ReferralPartner partner, String needle) {
 		return (p != null && p.getFullName().toLowerCase().contains(needle))
 				|| (partner != null && partner.getName().toLowerCase().contains(needle))
+				|| (r.getOfficeName() != null && r.getOfficeName().toLowerCase().contains(needle))
 				|| (r.getReferringProviderName() != null && r.getReferringProviderName().toLowerCase().contains(needle))
 				|| (r.getServiceRequested() != null && r.getServiceRequested().toLowerCase().contains(needle));
 	}

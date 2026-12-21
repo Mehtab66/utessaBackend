@@ -113,6 +113,30 @@ public class RingCentralTokens {
 		return new Outcome(null, message, true);
 	}
 
+	/** Sends a fax, retrying once with a fresh token on 401 (RingCentral refused it, so nothing was sent). */
+	public JsonNode fax(UUID connectionId, String toE164, java.util.List<RingCentralClient.FaxFile> files) {
+		try {
+			return client.fax(accessToken(connectionId, false), toE164, files);
+		} catch (RcApiException ex) {
+			if (ex.status() != 401) {
+				throw ex;
+			}
+			return client.fax(accessToken(connectionId, true), toE164, files);
+		}
+	}
+
+	/** Downloads a message attachment, retrying once with a fresh token on 401. */
+	public byte[] download(UUID connectionId, String uri, int maxBytes) {
+		try {
+			return client.download(accessToken(connectionId, false), uri, maxBytes);
+		} catch (RcApiException ex) {
+			if (ex.status() != 401) {
+				throw ex;
+			}
+			return client.download(accessToken(connectionId, true), uri, maxBytes);
+		}
+	}
+
 	/** Calls the API with a valid token, retrying once with a forced refresh on 401. */
 	public JsonNode call(UUID connectionId, String method, String path, Object body) {
 		String token = accessToken(connectionId, false);

@@ -48,6 +48,11 @@ public class GlobalExceptionHandler {
 		return build(HttpStatus.BAD_REQUEST, message, request.getRequestURI());
 	}
 
+	@ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+	public ResponseEntity<ErrorResponse> handleTooLarge(HttpServletRequest request) {
+		return build(HttpStatus.PAYLOAD_TOO_LARGE, "Files can be up to 10 MB together.", request.getRequestURI());
+	}
+
 	@ExceptionHandler(Exception.class)
 	public ResponseEntity<ErrorResponse> handleGeneric(Exception ex, HttpServletRequest request) {
 		log.error("Unhandled error on {}", request.getRequestURI(), ex);

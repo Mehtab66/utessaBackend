@@ -1,5 +1,6 @@
 package com.crm.crm_backend.billing.application;
 
+import org.springframework.beans.factory.annotation.Value;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -52,6 +53,8 @@ public class EntitlementService {
 		PAST_DUE,
 		/** Grace period over or subscription unpaid: modules blocked until payment. */
 		RESTRICTED,
+		/** No paid plan, but the referral pages stay free: a free account, or a practice in the referral network. */
+		FREE,
 		/** No trial left and no paid subscription (never subscribed, cancelled, or first payment pending). */
 		INACTIVE
 	}
@@ -75,10 +78,27 @@ public class EntitlementService {
 			String subscriptionStatus,
 			/** The practice has paid before (so a lapse means "subscription ended", not "trial ended"). */
 			boolean everPaid,
+			/** Keeps the referral pages when the plan has no Patient Access. */
+			boolean referralsFree,
 			Instant computedAt
 	) {
 		public boolean allows(BillingModule module) {
 			return modules.contains(module.key());
+		}
+
+		/** Patient Access is not paid for, so only the referral pages work. */
+		public boolean referralsOnly() {
+			return referralsFree && !allows(BillingModule.CRM);
+		}
+
+		/** For the app's menus: the paid modules, and Patient Access when at least its referral pages work. */
+		public Set<String> visibleModules() {
+			if (!referralsOnly()) {
+				return modules;
+			}
+			Set<String> all = new TreeSet<>(modules);
+			all.add(BillingModule.CRM.key());
+			return all;
 		}
 
 		public int seatsLeft() {
@@ -94,10 +114,13 @@ public class EntitlementService {
 	private final SubscriptionItemRepository items;
 	private final BillingAccess access;
 	private final StripeProperties props;
+	private final int freeMaxMembers;
 	private final Map<UUID, Cached> cache = new ConcurrentHashMap<>();
 
 	public EntitlementService(OrganizationRepository organizations, OrganizationSubscriptionRepository subscriptions,
-			SubscriptionItemRepository items, BillingAccess access, StripeProperties props) {
+			SubscriptionItemRepository items, BillingAccess access, StripeProperties props,
+			@Value("${referrals.free-max-members:10}") int freeMaxMembers) {
+		this.freeMaxMembers = freeMaxMembers;
 		this.organizations = organizations;
 		this.subscriptions = subscriptions;
 		this.items = items;
@@ -132,8 +155,9 @@ public class EntitlementService {
 		String why = switch (e.state()) {
 			case RESTRICTED -> "Your subscription payment is overdue, so " + module.label()
 					+ " is paused. Update your payment method in Billing to restore access — your data is safe.";
-			case INACTIVE -> e.everPaid()
+			case INACTIVE, FREE -> e.everPaid()
 					? "Your subscription has ended. Start a new subscription in Billing to use " + module.label() + " again — your data is safe."
+					: e.state() == State.FREE ? "Your free account has the referral pages. Choose a plan in Billing to use all of " + module.label() + "."
 					: "Your free trial has ended. Choose a plan in Billing to keep using " + module.label() + ".";
 			default -> module.label() + " isn't part of your plan. Add it in Billing to use it.";
 		};
@@ -157,7 +181,8 @@ public class EntitlementService {
 		if (e.seatsLeft() - Math.max(0, reserved) > 0) {
 			return;
 		}
-		throw new ApiException(HttpStatus.PAYMENT_REQUIRED, e.trialActive()
+		throw new ApiException(HttpStatus.PAYMENT_REQUIRED, e.state() == State.FREE ? "The free account includes up to " + e.maxMembers() + " team members besides the owner."
+				: e.trialActive()
 				? "The free trial includes up to " + e.maxMembers() + " team members besides the owner."
 				: "All " + e.maxMembers() + " paid seats are in use. Add seats in Billing to invite more team members.");
 	}
@@ -166,7 +191,7 @@ public class EntitlementService {
 		Organization org = organizations.findById(orgId).orElse(null);
 		if (org == null) {
 			return new Entitlements(orgId, State.INACTIVE, false, null, false, Set.of(), 0, 0, false, null, false, null,
-					OrganizationSubscription.STATUS_NONE, false, now);
+					OrganizationSubscription.STATUS_NONE, false, false, now);
 		}
 		OrganizationSubscription row = subscriptions.findByOrganizationId(orgId).orElse(null);
 		int members = access.billableMembers(orgId);
@@ -232,14 +257,14 @@ public class EntitlementService {
 			maxMembers = paidSeats;
 			accessEnds = graceEnd;
 		} else {
-			state = State.INACTIVE;
+			state = org.isReferralsFree() ? State.FREE : State.INACTIVE;
 			modules = Set.of();
-			maxMembers = 0;
+			maxMembers = org.isReferralsFree() ? freeMaxMembers : 0;
 			accessEnds = null;
 		}
 		return new Entitlements(orgId, state, trialActive, trialEnd, paidActive, Set.copyOf(modules), maxMembers, members,
 				overdue, graceEnd, cancelScheduled, accessEnds, status,
-				row != null && row.getPaidBillingStartedAt() != null, now);
+				row != null && row.getPaidBillingStartedAt() != null, org.isReferralsFree(), now);
 	}
 
 	private static Set<String> allModules() {

@@ -31,7 +31,7 @@ public final class PermissionCatalog {
 
 	/** Pages and rights an owner can turn on or off per role, grouped as on the settings screen. */
 	public static final List<Group> GROUPS = List.of(
-			new Group("crm", "CRM", List.of(
+			new Group("crm", "Patient Access", List.of(
 					new Permission("crmdash", "Dashboard and targets", null),
 					new Permission("calls", "Calls, phone and call analytics", null),
 					new Permission("patients", "Patients and patient leads", "Leads and patients are one record"),
@@ -63,7 +63,7 @@ public final class PermissionCatalog {
 					new Permission("agents", "AI agents", null),
 					new Permission("mktadmin", "Marketing settings, opt-out overrides and audit trail", null))),
 			new Group(null, "Admin rights", List.of(
-					new Permission("crmadmin", "CRM settings, targets, integrations and deletes", null),
+					new Permission("crmadmin", "Patient Access settings, targets, integrations and deletes", null),
 					new Permission("incidents", "Review incident reports", "See every report, assign follow-up and close them. Anyone can file a report."))));
 
 	/** Every role always has these (home, inbox, workspace, My profile). */

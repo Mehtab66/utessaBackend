@@ -27,6 +27,30 @@ public class MicrosoftClient {
 	public static final List<String> SCOPES = List.of("openid", "email", "profile", "offline_access", "User.Read",
 			"Calendars.ReadWrite");
 	public static final String REQUIRED_SCOPE = "Calendars.ReadWrite";
+	/** Inbox phase 1: read Outlook mail. Asked for only when a person connects email from the Inbox. */
+	public static final String SCOPE_MAIL_READ = "Mail.Read";
+
+	/** Inbox phase 2: send mail as the person (reply, forward, new email). Asked together with Mail.Read. */
+	public static final String SCOPE_MAIL_SEND = "Mail.Send";
+
+	/** True when a granted-scope string (as Microsoft returns it) includes reading mail. */
+	public static boolean hasMail(String scopes) {
+		return hasScope(scopes, SCOPE_MAIL_READ);
+	}
+
+	/** True when a granted-scope string includes sending mail. */
+	public static boolean hasSend(String scopes) {
+		return hasScope(scopes, SCOPE_MAIL_SEND);
+	}
+
+	private static boolean hasScope(String scopes, String scope) {
+		return scopes != null && java.util.Arrays.stream(scopes.split("\\s+"))
+				.anyMatch(s -> s.equalsIgnoreCase(scope) || s.equalsIgnoreCase("https://graph.microsoft.com/" + scope));
+	}
+
+	private static String scopes(boolean mail, boolean send) {
+		return String.join(" ", SCOPES) + (mail ? " " + SCOPE_MAIL_READ : "") + (send ? " " + SCOPE_MAIL_SEND : "");
+	}
 
 	private static final ObjectMapper JSON = new ObjectMapper();
 	private final MicrosoftConfig config;
@@ -69,12 +93,17 @@ public class MicrosoftClient {
 	}
 
 	public String authorizeUrl(String state, String loginHint) {
+		return authorizeUrl(state, loginHint, false);
+	}
+
+	/** {@code mail} also asks to read and send Outlook mail (Inbox). */
+	public String authorizeUrl(String state, String loginHint, boolean mail) {
 		Map<String, String> q = new LinkedHashMap<>();
 		q.put("client_id", config.clientId());
 		q.put("redirect_uri", config.redirectUri());
 		q.put("response_type", "code");
 		q.put("response_mode", "query");
-		q.put("scope", String.join(" ", SCOPES));
+		q.put("scope", scopes(mail, mail));
 		q.put("prompt", "select_account");
 		q.put("state", state);
 		if (loginHint != null && !loginHint.isBlank()) {
@@ -83,13 +112,52 @@ public class MicrosoftClient {
 		return authority() + "/authorize?" + form(q);
 	}
 
-	public JsonNode exchangeCode(String code) {
+	/** Scopes for a shared team mailbox: email only, no calendar. */
+	public static final String TEAM_MAIL_SCOPES = "openid email profile offline_access User.Read " + SCOPE_MAIL_READ + " " + SCOPE_MAIL_SEND;
+
+	/** The sign-in URL for a shared team mailbox (email only). Always shows the account chooser. */
+	public String authorizeTeamMailUrl(String state) {
+		Map<String, String> q = new LinkedHashMap<>();
+		q.put("client_id", config.clientId());
+		q.put("redirect_uri", config.redirectUri());
+		q.put("response_type", "code");
+		q.put("response_mode", "query");
+		q.put("scope", TEAM_MAIL_SCOPES);
+		q.put("prompt", "select_account");
+		q.put("state", state);
+		return authority() + "/authorize?" + form(q);
+	}
+
+	public JsonNode exchangeTeamMailCode(String code) {
 		return token(Map.of("grant_type", "authorization_code", "code", code, "redirect_uri", config.redirectUri(),
-				"scope", String.join(" ", SCOPES)));
+				"scope", TEAM_MAIL_SCOPES));
+	}
+
+	public JsonNode refreshTeamMail(String refreshToken) {
+		return token(Map.of("grant_type", "refresh_token", "refresh_token", refreshToken, "scope", TEAM_MAIL_SCOPES));
+	}
+
+	public JsonNode exchangeCode(String code) {
+		return exchangeCode(code, false);
+	}
+
+	public JsonNode exchangeCode(String code, boolean mail) {
+		return token(Map.of("grant_type", "authorization_code", "code", code, "redirect_uri", config.redirectUri(),
+				"scope", scopes(mail, mail)));
 	}
 
 	public JsonNode refresh(String refreshToken) {
-		return token(Map.of("grant_type", "refresh_token", "refresh_token", refreshToken, "scope", String.join(" ", SCOPES)));
+		return refresh(refreshToken, false);
+	}
+
+	/** {@code mail}: the connection was granted Mail.Read, so ask for it again (asking for an ungranted scope fails). */
+	public JsonNode refresh(String refreshToken, boolean mail) {
+		return refresh(refreshToken, mail, false);
+	}
+
+	/** Asks again for exactly what the connection was granted: Mail.Read and/or Mail.Send. */
+	public JsonNode refresh(String refreshToken, boolean mail, boolean send) {
+		return token(Map.of("grant_type", "refresh_token", "refresh_token", refreshToken, "scope", scopes(mail, send)));
 	}
 
 	private JsonNode token(Map<String, String> params) {

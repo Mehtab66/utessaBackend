@@ -133,8 +133,52 @@ public final class PhoneDtos {
 			String createdByName,
 			Instant createdAt,
 			/* Referrals created from this fax (usually one; a batch fax can hold several patients). */
-			java.util.List<FaxReferral> referrals
+			java.util.List<FaxReferral> referrals,
+			/* Why it failed, or that another try is coming. */
+			String errorText,
+			Instant finishedAt,
+			/* Received faxes only. */
+			Instant receivedAt,
+			UUID splitFromId,
+			String closedReason,
+			UUID partnerId,
+			String partnerName,
+			/* WEB_FORM, or null for faxes and scans. */
+			String source
 	) {
+	}
+
+	/** What the fax inbox says about receiving: does it run, when was the last look, what is wrong. */
+	public record FaxReceiving(boolean connected, Instant lastCheckedAt, String error, boolean aiReady) {
+	}
+
+	/** @param starts first page of each part; the first is always 1 */
+	public record SplitFaxRequest(@NotNull @Size(min = 2, max = 50, message = "Choose where each part starts.") java.util.List<Integer> starts) {
+	}
+
+	public record CloseFaxRequest(@NotBlank(message = "Choose the reason.") @Size(max = 20) String reason, boolean tellSender) {
+	}
+
+	/** @param as REPORT, ANSWER or DOCUMENT; answer is used with ANSWER */
+	public record AttachFaxRequest(
+			@NotNull(message = "Choose the referral.") UUID referralId,
+			@NotBlank(message = "Choose what this fax is.") @Size(max = 20) String as,
+			@Size(max = 60) String documentType,
+			UUID reviewerId,
+			@jakarta.validation.Valid ReferralDtos.ReferralAction answer
+	) {
+	}
+
+	/** An open referral this fax may belong to. */
+	public record FaxMatch(UUID referralId, String direction, String patientName, java.time.LocalDate dateOfBirth, String officeName,
+			String serviceRequested, String status, String reference, java.time.LocalDate receivedOn, String why) {
+	}
+
+	/** What the AI read on a fax. Suggestions only: a person checks every value before anything is saved. */
+	public record FaxReading(String kind, String summary, String reference, UUID referralId, String patientFirstName, String patientLastName,
+			java.time.LocalDate patientDateOfBirth, String patientPhone, String referringProviderName, String referringProviderNpi,
+			String officeName, String officeFax, String serviceRequested, String diagnosisCodes, String reason, String insurancePayer,
+			String memberId, String authorizationNumber, boolean urgent, java.util.List<Integer> patientStarts, java.util.List<String> unclear) {
 	}
 
 	public record FaxReferral(UUID id, String patientName) {

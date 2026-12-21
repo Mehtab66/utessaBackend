@@ -63,9 +63,11 @@ public class PasswordResetService {
 	private String frontendUrl;
 
 	private final SessionService sessions;
+	private final LoginLimiter limiter;
 
 	public PasswordResetService(JdbcTemplate jdbc, UserRepository users, PasswordEncoder encoder, PasswordChangeTracker tracker,
-			@Autowired(required = false) JavaMailSender mail, SessionService sessions) {
+			@Autowired(required = false) JavaMailSender mail, SessionService sessions, LoginLimiter limiter) {
+		this.limiter = limiter;
 		this.sessions = sessions;
 		this.jdbc = jdbc;
 		this.users = users;
@@ -122,6 +124,7 @@ public class PasswordResetService {
 		jdbc.update("UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", Timestamp.from(now), userId);
 		tracker.changed(userId, now);
 		sessions.endOthers(userId, null, "PASSWORD_RESET");
+		limiter.clear((String) row.get("email"));
 		log.info("Password reset for user {}", userId);
 	}
 
@@ -138,7 +141,7 @@ public class PasswordResetService {
 		return rows.get(0);
 	}
 
-	static String mask(String email) {
+	public static String mask(String email) {
 		int at = email == null ? -1 : email.indexOf('@');
 		if (at < 1) {
 			return email;

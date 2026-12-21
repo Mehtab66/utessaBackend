@@ -192,7 +192,7 @@ public class SessionService {
 	}
 
 	/** The caller's address: the first X-Forwarded-For hop when behind a proxy, else the socket address. */
-	static String ip(HttpServletRequest req) {
+	public static String ip(HttpServletRequest req) {
 		if (req == null) {
 			return null;
 		}

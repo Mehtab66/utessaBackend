@@ -19,4 +19,6 @@ public interface AppointmentRepository extends JpaRepository<Appointment, UUID> 
 	List<Appointment> findByOrganizationIdAndPatientIdOrderByStartsAtDesc(UUID organizationId, UUID patientId);
 
 	Optional<Appointment> findByIdAndOrganizationId(UUID id, UUID organizationId);
+
+	List<Appointment> findByOrganizationIdAndReferralIdOrderByStartsAtDesc(UUID organizationId, UUID referralId);
 }

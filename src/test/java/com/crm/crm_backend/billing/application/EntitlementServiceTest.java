@@ -53,7 +53,7 @@ class EntitlementServiceTest {
 
 	@BeforeEach
 	void setUp() {
-		service = new EntitlementService(organizations, subscriptions, items, access, BillingTestData.props());
+		service = new EntitlementService(organizations, subscriptions, items, access, BillingTestData.props(), 10);
 		org = new Organization();
 		org.setId(orgId);
 		org.setTrialStartsAt(now.minus(Duration.ofDays(3)));

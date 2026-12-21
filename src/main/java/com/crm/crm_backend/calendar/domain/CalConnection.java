@@ -28,6 +28,13 @@ public class CalConnection extends CrmAuditedEntity {
 	public static final String PROVIDER_ZOOM = "ZOOM";
 	public static final String CONNECTED = "CONNECTED";
 	public static final String NEEDS_RECONNECT = "NEEDS_RECONNECT";
+	/** A person's own account (calendar, and their own email). */
+	public static final String PURPOSE_USER = "USER";
+	/** A shared team mailbox (Inbox phase 3): mail only, never read by calendar code. */
+	public static final String PURPOSE_TEAM = "TEAM";
+
+	@Column(nullable = false, length = 10)
+	private String purpose = PURPOSE_USER;
 
 	@Column(name = "user_id", nullable = false)
 	private UUID userId;
@@ -75,6 +82,10 @@ public class CalConnection extends CrmAuditedEntity {
 
 	@Column(name = "calendars_read_at")
 	private Instant calendarsReadAt;
+
+	public boolean isTeam() {
+		return PURPOSE_TEAM.equals(purpose);
+	}
 
 	public boolean isConnected() {
 		return CONNECTED.equals(status);

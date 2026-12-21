@@ -57,6 +57,7 @@ public class AuthService {
 	private final SessionService sessions;
 	private final TwoStepService twoStep;
 	private final TwoStepPolicy twoStepPolicy;
+	private final LoginLimiter limiter;
 
 	public AuthService(
 			UserRepository userRepository,
@@ -74,8 +75,10 @@ public class AuthService {
 			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.shared.security.OwnTimeTracking> ownTime,
 			SessionService sessions,
 			TwoStepService twoStep,
-			TwoStepPolicy twoStepPolicy
+			TwoStepPolicy twoStepPolicy,
+			LoginLimiter limiter
 	) {
+		this.limiter = limiter;
 		this.twoStepPolicy = twoStepPolicy;
 		this.sessions = sessions;
 		this.twoStep = twoStep;
@@ -170,12 +173,18 @@ public class AuthService {
 	@Transactional(readOnly = true)
 	public LoginResult login(LoginRequest request) {
 		String email = request.email().trim().toLowerCase();
-		User user = userRepository.findByEmailIgnoreCase(email)
-				.orElseThrow(() -> ApiException.unauthorized("Invalid email or password."));
+		limiter.check(email);
+		User user = userRepository.findByEmailIgnoreCase(email).orElse(null);
+		if (user == null) {
+			limiter.wrongPassword(email);
+			throw ApiException.unauthorized("Invalid email or password.");
+		}
 		if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+			limiter.wrongPassword(email);
 			sessions.recordSignIn(user.getId(), false, "Wrong password");
 			throw ApiException.unauthorized("Invalid email or password.");
 		}
+		limiter.clear(email);
 		if (twoStep.enabled(user.getId())) {
 			// Password right; the session starts only after the code
 			return new LoginResult(null, twoStep.startChallenge(user.getId()));
@@ -306,6 +315,7 @@ public class AuthService {
 				Set.of(),
 				true,
 				Set.of(),
+				false,
 				false
 		);
 	}
@@ -326,14 +336,36 @@ public class AuthService {
 				org.getTrialEndsAt(),
 				org.isOnboardingDone(),
 				org.getEnabledServices(),
-				rolePermissions.effective(org.getId(), role, membership.getCustomRoleId()),
+				visiblePages(org, rolePermissions.effective(org.getId(), role, membership.getCustomRoleId())),
 				roleKey,
 				practiceRoles.label(org.getId(), roleKey),
 				entitledModules(org),
 				tracksOwnTime(org, role),
 				toursSeen.list(user.getId()),
-				twoStepPolicy.mustSetUp(user.getId(), org.getId())
+				twoStepPolicy.mustSetUp(user.getId(), org.getId()),
+				referralsOnly(org)
 		);
+	}
+
+	/** Patient Access pages that need a paid plan. The server refuses them too (ModuleAccessInterceptor). */
+	private static final Set<String> PAID_PAGES = Set.of("crmdash", "calls", "recalls", "opportunities", "appointments", "faxes");
+
+	private Set<String> visiblePages(Organization org, Set<String> permissions) {
+		if (!referralsOnly(org)) {
+			return permissions;
+		}
+		Set<String> some = new HashSet<>(permissions);
+		some.removeAll(PAID_PAGES);
+		return some;
+	}
+
+	private boolean referralsOnly(Organization org) {
+		try {
+			var service = entitlements.getIfAvailable();
+			return service != null && service.forOrganization(org.getId()).referralsOnly();
+		} catch (RuntimeException ex) {
+			return false;
+		}
 	}
 
 	private boolean tracksOwnTime(Organization org, String role) {
@@ -350,7 +382,7 @@ public class AuthService {
 		try {
 			var service = entitlements.getIfAvailable();
 			if (service != null) {
-				return Set.copyOf(service.forOrganization(org.getId()).modules());
+				return Set.copyOf(service.forOrganization(org.getId()).visibleModules());
 			}
 		} catch (RuntimeException ex) {
 			log.warn("Could not read entitlements for organization {}: {}", org.getId(), ex.getMessage());

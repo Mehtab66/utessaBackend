@@ -80,7 +80,7 @@ public final class CrmMapper {
 	}
 
 	public static ReferralResponse referral(Referral r, Patient p, ReferralPartner partner) {
-		boolean overdue = r.isOpen() && r.getDueOn() != null && r.getDueOn().isBefore(LocalDate.now());
+		boolean overdue = r.isOverdue();
 		return new ReferralResponse(
 				r.getId(), r.getPatientId(),
 				p == null ? null : p.getFullName(), p == null ? null : p.getPhone(),
@@ -90,7 +90,17 @@ public final class CrmMapper {
 				r.getDiagnosisCodes(), r.getInsurancePayer(), r.getAuthorizationNumber(),
 				r.getAuthorizationExpiresOn(), r.getReceivedOn(), r.getDueOn(), r.getAssignedUserId(),
 				r.getAssignedName(), r.getClosedReason(), r.getClosedAt(), r.getNotes(), overdue,
-				r.getCreatedAt(), r.getUpdatedAt(), r.getSourceFaxId()
+				r.getCreatedAt(), r.getUpdatedAt(), r.getSourceFaxId(),
+				partner != null ? partner.getName() : r.getOfficeName(),
+				r.getOfficeFax() != null || partner == null ? r.getOfficeFax() : partner.getFax(),
+				partner == null ? null : partner.getPhone(), partner == null ? null : partner.getSpecialty(),
+				p == null ? null : p.getDateOfBirth(), r.getMemberId(), r.getAppointmentAt(), r.getAppointmentProvider(),
+				r.getNeedsInfo(), r.getDeclineReason(), r.getCallAttempts(), r.getInsuranceStatus(), r.getAuthorizationStatus(),
+				r.getReportReviewerName(), r.getReportRequestedAt(), r.getCopiedFromId(), r.getSentHow(), r.getStatusChangedAt(),
+				r.isOpen(), r.needsAttention(), ReferralTimes.nextStep(r),
+				r.getOfficeEmail() != null || partner == null ? r.getOfficeEmail() : partner.getEmail(), r.getReportSharedAt(),
+				r.getAuthorizationRequestedOn(), r.getAuthorizationStartsOn(), r.getAuthorizationVisits(), r.getAuthorizationVisitsUsed(), r.authorizationProblem(),
+				r.getPrivateStepId(), r.getPrivateStep()
 		);
 	}
 

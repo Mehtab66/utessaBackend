@@ -9,7 +9,7 @@ import java.util.Optional;
  * module toggles speak the same language.
  */
 public enum BillingModule {
-	CRM("crm", "CRM"),
+	CRM("crm", "Patient Access"),
 	OPERATIONS("ops", "Operations"),
 	MARKETING("mkt", "Marketing"),
 	TIME_CLOCK("tc", "Time Clock"),

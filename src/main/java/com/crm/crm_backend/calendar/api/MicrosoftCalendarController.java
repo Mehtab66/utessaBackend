@@ -52,8 +52,9 @@ public class MicrosoftCalendarController {
 	}
 
 	@GetMapping("/oauth/url")
-	public AuthorizeResponse authorizeUrl(@AuthenticationPrincipal UserPrincipal p) {
-		return microsoft.authorizeUrl(p);
+	public AuthorizeResponse authorizeUrl(@AuthenticationPrincipal UserPrincipal p,
+			@RequestParam(defaultValue = "false") boolean mail) {
+		return microsoft.authorizeUrl(p, mail);
 	}
 
 	/** Microsoft redirects the sign-in popup here. Public: the signed state carries the practice and user. */

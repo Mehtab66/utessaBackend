@@ -136,6 +136,78 @@ public class RingCentralClient {
 		}
 	}
 
+	public record FaxFile(String name, String contentType, byte[] data) {
+	}
+
+	/**
+	 * POST …/fax as multipart/form-data: one JSON part, then one "attachment" part per file.
+	 * coverIndex 0 turns off RingCentral's own cover page; Utessa adds its own.
+	 */
+	public JsonNode fax(String accessToken, String toE164, java.util.List<FaxFile> files) {
+		String boundary = "utessa-" + java.util.UUID.randomUUID();
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		try {
+			String request = json.writeValueAsString(Map.of("to", java.util.List.of(Map.of("phoneNumber", toE164)),
+					"faxResolution", "High", "coverIndex", 0));
+			out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"json\"; filename=\"request.json\"\r\n"
+					+ "Content-Type: application/json\r\n\r\n" + request + "\r\n").getBytes(StandardCharsets.UTF_8));
+			for (FaxFile f : files) {
+				out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"" + f.name()
+						+ "\"\r\nContent-Type: " + f.contentType() + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+				out.writeBytes(f.data());
+				out.writeBytes("\r\n".getBytes(StandardCharsets.UTF_8));
+			}
+			out.writeBytes(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+		} catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+			throw new IllegalStateException(ex);
+		}
+		return send(HttpRequest.newBuilder(URI.create(config.serverUrl() + "/restapi/v1.0/account/~/extension/~/fax"))
+				.timeout(Duration.ofSeconds(120))
+				.header("Authorization", "Bearer " + accessToken)
+				.header("Accept", "application/json")
+				.header("Content-Type", "multipart/form-data; boundary=" + boundary)
+				.POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray()))
+				.build());
+	}
+
+	/**
+	 * Downloads an attachment by the address RingCentral gave. The access token only ever goes to a
+	 * RingCentral host over HTTPS, redirects are not followed, and reading stops at {@code maxBytes}.
+	 */
+	public byte[] download(String accessToken, String uri, int maxBytes) {
+		URI target;
+		try {
+			target = URI.create(uri);
+		} catch (RuntimeException ex) {
+			throw new RcApiException(400, "Not a valid document address.", "BadAddress", MissingNode.getInstance());
+		}
+		String host = target.getHost() == null ? "" : target.getHost().toLowerCase(java.util.Locale.ROOT);
+		if (!"https".equalsIgnoreCase(target.getScheme()) || !host.endsWith(".ringcentral.com") || target.getUserInfo() != null) {
+			throw new RcApiException(400, "Not a RingCentral document address.", "BadAddress", MissingNode.getInstance());
+		}
+		HttpRequest req = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(60))
+				.header("Authorization", "Bearer " + accessToken).GET().build();
+		try {
+			HttpResponse<java.io.InputStream> res = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
+			try (java.io.InputStream in = res.body()) {
+				if (res.statusCode() != 200) {
+					throw new RcApiException(res.statusCode(), "RingCentral could not give the document (" + res.statusCode() + ").", null,
+							MissingNode.getInstance());
+				}
+				byte[] data = in.readNBytes(maxBytes + 1);
+				if (data.length > maxBytes) {
+					throw new RcApiException(413, "The document is too large.", "TooLarge", MissingNode.getInstance());
+				}
+				return data;
+			}
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new RcApiException(0, "RingCentral request was interrupted.", null, MissingNode.getInstance());
+		} catch (java.io.IOException ex) {
+			throw new RcApiException(0, "RingCentral could not be reached: " + ex.getMessage(), null, MissingNode.getInstance());
+		}
+	}
+
 	private JsonNode send(HttpRequest req) {
 		HttpResponse<String> res;
 		try {

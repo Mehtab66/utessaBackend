@@ -47,6 +47,7 @@ import com.crm.crm_backend.crm.infrastructure.FaxSummary;
 import com.crm.crm_backend.crm.infrastructure.MessageRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.PhoneConfigRepository;
+import com.crm.crm_backend.crm.infrastructure.ReferralPartnerRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
 import com.crm.crm_backend.crm.infrastructure.VoicemailRepository;
 import com.crm.crm_backend.operations.domain.StaffMember;
@@ -78,9 +79,13 @@ public class PhoneService {
 	private final CrmSupport support;
 	private final RingCentralService ringCentral;
 	private final ReferralRepository referrals;
+	private final ReferralPartnerRepository partners;
 	private final ObjectMapper json = new ObjectMapper();
 
+	private final FileGuard guard;
+
 	public PhoneService(
+			FileGuard guard,
 			MessageRepository messages,
 			VoicemailRepository voicemails,
 			FaxRepository faxes,
@@ -90,8 +95,10 @@ public class PhoneService {
 			StaffMemberRepository staff,
 			CrmSupport support,
 			RingCentralService ringCentral,
-			ReferralRepository referrals
+			ReferralRepository referrals,
+			ReferralPartnerRepository partners
 	) {
+		this.guard = guard;
 		this.messages = messages;
 		this.voicemails = voicemails;
 		this.faxes = faxes;
@@ -102,6 +109,7 @@ public class PhoneService {
 		this.support = support;
 		this.ringCentral = ringCentral;
 		this.referrals = referrals;
+		this.partners = partners;
 	}
 
 	// ── overview & configuration ────────────────────────────────────────
@@ -506,11 +514,21 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public List<FaxResponse> faxes(UserPrincipal principal) {
-		support.require(principal, "calls");
+		FaxInboxService.requireFaxes(principal);
 		List<FaxSummary> list = faxes.findByOrganizationIdOrderByCreatedAtDesc(support.orgId());
 		Map<UUID, List<FaxReferral>> linked = referralsByFax(list.stream().map(FaxSummary::getId).toList());
 		Map<UUID, Patient> ps = support.patients(list.stream().map(FaxSummary::getPatientId).toList());
-		return list.stream().map(f -> toFax(f, ps.get(f.getPatientId()), linked.getOrDefault(f.getId(), List.of()))).toList();
+		Map<String, ReferralPartner> offices = officesByFax();
+		return list.stream().map(f -> {
+			Patient p = f.getPatientId() == null ? null : ps.get(f.getPatientId());
+			ReferralPartner office = offices.get(CrmSupport.normalizePhone(f.getFaxNumber()));
+			return new FaxResponse(f.getId(), f.getDirection(), f.getFaxNumber(), f.getPartyName(), f.getPatientId(),
+					p == null ? null : p.getFullName(), f.getSubject(), f.getDocumentType(), f.getPages(), f.getStatus(),
+					f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
+					f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), withAttached(linked.get(f.getId()), f.getReferralId(), p),
+					f.getErrorText(), f.getFinishedAt(), f.getReceivedAt(), f.getSplitFromId(), f.getClosedReason(),
+					office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource());
+		}).toList();
 	}
 
 	/** Referrals created from these faxes, grouped by fax, with the referred patient's name. */
@@ -539,7 +557,7 @@ public class PhoneService {
 			String coverNote,
 			MultipartFile file
 	) {
-		support.require(principal, "calls");
+		FaxInboxService.requireFaxes(principal);
 		String dir = "IN".equalsIgnoreCase(direction) ? "IN" : "OUT";
 		String normalized = CrmSupport.normalizePhone(faxNumber);
 		if (normalized == null || normalized.length() != 10) {
@@ -564,6 +582,7 @@ public class PhoneService {
 		} catch (IOException ex) {
 			throw ApiException.badRequest("The document could not be read.");
 		}
+		guard.scan(bytes);
 		Fax f = new Fax();
 		f.setDirection(dir);
 		f.setFaxNumber(faxNumber.trim());
@@ -573,7 +592,12 @@ public class PhoneService {
 		f.setDocumentType(CrmSupport.clean(documentType));
 		f.setCoverPage("OUT".equals(dir) && coverPage);
 		f.setCoverNote(CrmSupport.clean(coverNote));
-		f.setStatus("OUT".equals(dir) ? "QUEUED" : (patientId != null ? "FILED" : "RECEIVED"));
+		if ("OUT".equals(dir)) {
+			FaxOutbox.queue(f, principal.userId());
+		} else {
+			f.setStatus(patientId != null ? "FILED" : "RECEIVED");
+			f.setReceivedAt(Instant.now());
+		}
 		f.setFileName(CrmSupport.truncate(file.getOriginalFilename(), 255));
 		f.setContentType(type);
 		f.setFileSize((int) file.getSize());
@@ -597,10 +621,13 @@ public class PhoneService {
 
 	@Transactional
 	public FaxResponse fileFax(UserPrincipal principal, UUID id, FileFaxRequest r) {
-		support.require(principal, "calls");
+		FaxInboxService.requireFaxes(principal);
 		Fax f = requireFax(id);
 		if (!"IN".equals(f.getDirection())) {
 			throw ApiException.badRequest("Only received faxes are filed to a chart.");
+		}
+		if (!"RECEIVED".equals(f.getStatus())) {
+			throw ApiException.conflict("This fax was already sorted. Refresh the page.");
 		}
 		Patient p = support.requirePatient(r.patientId());
 		f.setPatientId(p.getId());
@@ -611,14 +638,17 @@ public class PhoneService {
 		faxes.save(f);
 		support.log(principal, ActivityType.SYSTEM, p.getId(), null, null,
 				"Fax filed: " + (f.getDocumentType() == null ? "Document" : f.getDocumentType())
-						+ " from " + (f.getPartyName() == null ? f.getFaxNumber() : f.getPartyName()), f.getSubject());
+						+ " from " + (f.getPartyName() != null ? f.getPartyName() : f.getFaxNumber() != null ? f.getFaxNumber() : "a scan"), f.getSubject());
 		return faxResponse(f);
 	}
 
 	@Transactional
 	public FaxResponse forwardFax(UserPrincipal principal, UUID id, ForwardFaxRequest r) {
-		support.require(principal, "calls");
+		FaxInboxService.requireFaxes(principal);
 		Fax src = requireFax(id);
+		if (src.getFileData() == null) {
+			throw ApiException.badRequest("This fax has no document.");
+		}
 		String normalized = CrmSupport.normalizePhone(r.faxNumber());
 		if (normalized == null || normalized.length() != 10) {
 			throw ApiException.badRequest("Enter a 10-digit fax number.");
@@ -630,7 +660,7 @@ public class PhoneService {
 		f.setPatientId(src.getPatientId());
 		f.setSubject(src.getSubject() == null ? "Forwarded fax" : "Fwd: " + src.getSubject());
 		f.setDocumentType(src.getDocumentType());
-		f.setStatus("QUEUED");
+		FaxOutbox.queue(f, principal.userId());
 		f.setFileName(src.getFileName());
 		f.setContentType(src.getContentType());
 		f.setFileSize(src.getFileSize());
@@ -642,7 +672,7 @@ public class PhoneService {
 
 	@Transactional(readOnly = true)
 	public Fax faxFile(UserPrincipal principal, UUID id) {
-		support.require(principal, "calls");
+		FaxInboxService.requireFaxes(principal);
 		Fax f = requireFax(id);
 		if (f.getFileData() == null) {
 			throw ApiException.notFound("This fax has no document.");
@@ -654,19 +684,39 @@ public class PhoneService {
 		return faxes.findByIdAndOrganizationId(id, support.orgId()).orElseThrow(() -> ApiException.notFound("Fax not found."));
 	}
 
-	private FaxResponse faxResponse(Fax f) {
+	FaxResponse faxResponse(Fax f) {
 		Patient p = f.getPatientId() == null ? null : patients.findById(f.getPatientId()).orElse(null);
+		ReferralPartner office = officesByFax().get(CrmSupport.normalizePhone(f.getFaxNumber()));
 		return new FaxResponse(f.getId(), f.getDirection(), f.getFaxNumber(), f.getPartyName(), f.getPatientId(),
 				p == null ? null : p.getFullName(), f.getSubject(), f.getDocumentType(), f.getPages(), f.getStatus(),
 				f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
-				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), referralsByFax(List.of(f.getId())).getOrDefault(f.getId(), List.of()));
+				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(),
+				withAttached(referralsByFax(List.of(f.getId())).get(f.getId()), f.getReferralId(), p),
+				f.getErrorText(), f.getFinishedAt(), f.getReceivedAt(), f.getSplitFromId(), f.getClosedReason(),
+				office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource());
 	}
 
-	private static FaxResponse toFax(FaxSummary f, Patient p, List<FaxReferral> linked) {
-		return new FaxResponse(f.getId(), f.getDirection(), f.getFaxNumber(), f.getPartyName(), f.getPatientId(),
-				p == null ? null : p.getFullName(), f.getSubject(), f.getDocumentType(), f.getPages(), f.getStatus(),
-				f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
-				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), linked);
+	/** Referral partners by fax number. A number two partners share matches nobody, so we never guess. */
+	private Map<String, ReferralPartner> officesByFax() {
+		Map<String, ReferralPartner> out = new java.util.HashMap<>();
+		Set<String> shared = new java.util.HashSet<>();
+		for (ReferralPartner p : partners.findByOrganizationIdOrderByNameAsc(support.orgId())) {
+			String n = CrmSupport.normalizePhone(p.getFax());
+			if (n != null && n.length() == 10 && out.putIfAbsent(n, p) != null) {
+				shared.add(n);
+			}
+		}
+		out.keySet().removeAll(shared);
+		return out;
+	}
+
+	/** The referrals made from this fax, and the one it was attached to or sent for. */
+	private static List<FaxReferral> withAttached(List<FaxReferral> made, UUID referralId, Patient p) {
+		List<FaxReferral> out = new java.util.ArrayList<>(made == null ? List.of() : made);
+		if (referralId != null) {
+			out.add(new FaxReferral(referralId, p == null ? null : p.getFullName()));
+		}
+		return out;
 	}
 
 	private static int countPages(byte[] bytes, String type) {

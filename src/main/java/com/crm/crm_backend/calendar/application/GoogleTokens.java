@@ -152,6 +152,30 @@ public class GoogleTokens {
 		}
 	}
 
+	/** GET on the Gmail API with a valid token, retrying once with a forced refresh on 401. */
+	public JsonNode gmailGet(UUID connectionId, String path) {
+		try {
+			return client.gmailGet(accessToken(connectionId, false), path);
+		} catch (GoogleApiException ex) {
+			if (ex.status() != 401) {
+				throw ex;
+			}
+			return client.gmailGet(accessToken(connectionId, true), path);
+		}
+	}
+
+	/** POST on the Gmail API (send). Retried once with a fresh token on 401: Google rejected it before sending. */
+	public JsonNode gmailPost(UUID connectionId, String path, JsonNode body) {
+		try {
+			return client.gmailPost(accessToken(connectionId, false), path, body);
+		} catch (GoogleApiException ex) {
+			if (ex.status() != 401) {
+				throw ex;
+			}
+			return client.gmailPost(accessToken(connectionId, true), path, body);
+		}
+	}
+
 	/** GET on the Meet REST API with a valid token, retrying once with a forced refresh on 401. */
 	public JsonNode meetGet(UUID connectionId, String path) {
 		try {

@@ -24,7 +24,7 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 @Service
 public class TableLayoutService {
 
-	/** Each table and the page permission needed to open it. Add a table here to give it saved columns. */
+	/** Each table and the page permission needed to open it ("a|b": either one). Add a table here to give it saved columns. */
 	static final Map<String, String> TABLES = Map.ofEntries(
 			// Operations
 			Map.entry("providers", "creds"),
@@ -45,7 +45,11 @@ public class TableLayoutService {
 			Map.entry("appointments", "appointments"),
 			Map.entry("crm-tasks", "crmtasks"),
 			Map.entry("referrals", "referrals"),
+			Map.entry("referrals-outgoing", "referrals"),
+			Map.entry("referrals-incoming", "referrals"),
 			Map.entry("referral-partners", "referrals"),
+			Map.entry("faxes-received", "calls|referrals"),
+			Map.entry("faxes-sent", "calls|referrals"),
 			Map.entry("recalls", "recalls"),
 			// Time clock
 			Map.entry("tc-payroll", "tcadmin"));
@@ -162,7 +166,7 @@ public class TableLayoutService {
 		if (perm == null) {
 			throw ApiException.notFound("Unknown table.");
 		}
-		RoleGuard.requireOrgAccess(p, perm);
+		RoleGuard.requireAny(p, perm.split("\\|"));
 	}
 
 	/**

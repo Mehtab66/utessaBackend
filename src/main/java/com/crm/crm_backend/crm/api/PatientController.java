@@ -29,6 +29,7 @@ import com.crm.crm_backend.crm.api.dto.PatientDtos.DuplicateMatch;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientRequest;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientResponse;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.StatusChangeRequest;
+import com.crm.crm_backend.crm.application.AccessLog;
 import com.crm.crm_backend.crm.application.PatientService;
 import com.crm.crm_backend.crm.application.PatientService.PatientFilter;
 import com.crm.crm_backend.crm.domain.LeadStatus;
@@ -44,8 +45,10 @@ import jakarta.validation.Valid;
 public class PatientController {
 
 	private final PatientService service;
+	private final AccessLog access;
 
-	public PatientController(PatientService service) {
+	public PatientController(PatientService service, AccessLog access) {
+		this.access = access;
 		this.service = service;
 	}
 
@@ -79,7 +82,9 @@ public class PatientController {
 
 	@GetMapping("/{id}")
 	public PatientResponse get(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
-		return service.get(principal, id);
+		PatientResponse p = service.get(principal, id);
+		access.write(principal, "VIEW", "PATIENT", id, null, id, "Opened the patient");
+		return p;
 	}
 
 	@PostMapping

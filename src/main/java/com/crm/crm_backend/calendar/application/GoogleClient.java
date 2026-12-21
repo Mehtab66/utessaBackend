@@ -36,6 +36,11 @@ public class GoogleClient {
 	/** Phase 7: read Meet conference records and transcripts. Asked for only when a person turns on AI notes. */
 	public static final String SCOPE_MEET_READ = "https://www.googleapis.com/auth/meetings.space.readonly";
 	public static final String MEET_API = "https://meet.googleapis.com/v2";
+	/** Inbox phase 1: read Gmail. Asked for only when a person connects email from the Inbox. */
+	public static final String SCOPE_GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly";
+	/** Inbox phase 2: send mail as the person. Asked together with Gmail read access. */
+	public static final String SCOPE_GMAIL_SEND = "https://www.googleapis.com/auth/gmail.send";
+	public static final String GMAIL_API = "https://gmail.googleapis.com/gmail/v1";
 
 	/** Everything Utessa asks for. Calendar scopes are needed by later phases too, so people consent once. */
 	public static final List<String> SCOPES = List.of("openid", "email", "profile",
@@ -87,11 +92,17 @@ public class GoogleClient {
 
 	/** {@code meetTranscripts} adds read access to Meet transcripts (incremental consent; earlier grants are kept). */
 	public String authorizeUrl(String state, String loginHint, boolean meetTranscripts) {
+		return authorizeUrl(state, loginHint, meetTranscripts, false);
+	}
+
+	/** {@code gmail} adds read access to Gmail (Inbox). Earlier grants are kept (incremental consent). */
+	public String authorizeUrl(String state, String loginHint, boolean meetTranscripts, boolean gmail) {
 		Map<String, String> q = new LinkedHashMap<>();
 		q.put("client_id", config.clientId());
 		q.put("redirect_uri", config.redirectUri());
 		q.put("response_type", "code");
-		q.put("scope", String.join(" ", SCOPES) + (meetTranscripts ? " " + SCOPE_MEET_READ : ""));
+		q.put("scope", String.join(" ", SCOPES) + (meetTranscripts ? " " + SCOPE_MEET_READ : "")
+				+ (gmail ? " " + SCOPE_GMAIL_READ + " " + SCOPE_GMAIL_SEND : ""));
 		q.put("access_type", "offline");
 		// Always show consent, so Google always returns a refresh token (also after a reconnect).
 		q.put("prompt", "consent");
@@ -100,6 +111,22 @@ public class GoogleClient {
 		if (loginHint != null && !loginHint.isBlank()) {
 			q.put("login_hint", loginHint);
 		}
+		return AUTH_URL + "?" + form(q);
+	}
+
+	/**
+	 * The consent URL for a shared team mailbox: email only (read and send), no calendar. Always shows the account
+	 * chooser so the person picks the shared address, not their own.
+	 */
+	public String authorizeTeamMailUrl(String state) {
+		Map<String, String> q = new LinkedHashMap<>();
+		q.put("client_id", config.clientId());
+		q.put("redirect_uri", config.redirectUri());
+		q.put("response_type", "code");
+		q.put("scope", "openid email profile " + SCOPE_GMAIL_READ + " " + SCOPE_GMAIL_SEND);
+		q.put("access_type", "offline");
+		q.put("prompt", "select_account consent");
+		q.put("state", state);
 		return AUTH_URL + "?" + form(q);
 	}
 
@@ -164,6 +191,29 @@ public class GoogleClient {
 				.header("Authorization", "Bearer " + accessToken)
 				.header("Accept", "application/json")
 				.GET()
+				.build();
+		return send(req);
+	}
+
+	/** GET on the Gmail API; {@code path} starts with "/" and is relative to {@link #GMAIL_API}. */
+	public JsonNode gmailGet(String accessToken, String path) {
+		HttpRequest req = HttpRequest.newBuilder(URI.create(GMAIL_API + path))
+				.timeout(Duration.ofSeconds(30))
+				.header("Authorization", "Bearer " + accessToken)
+				.header("Accept", "application/json")
+				.GET()
+				.build();
+		return send(req);
+	}
+
+	/** POST on the Gmail API (send) with a JSON body. */
+	public JsonNode gmailPost(String accessToken, String path, JsonNode body) {
+		HttpRequest req = HttpRequest.newBuilder(URI.create(GMAIL_API + path))
+				.timeout(Duration.ofSeconds(60))
+				.header("Authorization", "Bearer " + accessToken)
+				.header("Accept", "application/json")
+				.header("Content-Type", "application/json")
+				.POST(HttpRequest.BodyPublishers.ofString(body.toString()))
 				.build();
 		return send(req);
 	}

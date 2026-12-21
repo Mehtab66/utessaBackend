@@ -67,6 +67,12 @@ public class MicrosoftCalendarService {
 	private static final Logger log = LoggerFactory.getLogger(MicrosoftCalendarService.class);
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final long STATE_TTL_SECONDS = 600;
+	private org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setTeamMail(org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail) {
+		this.teamMail = teamMail;
+	}
 	static final String MS = CalConnection.PROVIDER_MICROSOFT;
 	static final String ORIGIN_MICROSOFT = "MICROSOFT";
 	static final Duration PAST = Duration.ofDays(30);
@@ -136,13 +142,25 @@ public class MicrosoftCalendarService {
 	}
 
 	public AuthorizeResponse authorizeUrl(UserPrincipal p) {
+		return authorizeUrl(p, false);
+	}
+
+	/** {@code mail}: also ask to read Outlook mail (Inbox). The signed state remembers it for the code exchange. */
+	public AuthorizeResponse authorizeUrl(UserPrincipal p, boolean mail) {
 		RoleGuard.requireOrgAccess(p, GoogleCalendarService.PERM);
 		requireReady(p.organizationId());
+		// Asking again without Mail.Read would drop mail access the person already gave.
+		boolean wantMail = mail || mailGranted(mine(p));
 		byte[] nonce = new byte[12];
 		RANDOM.nextBytes(nonce);
 		String state = cipher.sign(String.join("|", "mcal", p.organizationId().toString(), p.userId().toString(),
-				String.valueOf(Instant.now().getEpochSecond() + STATE_TTL_SECONDS), HexFormat.of().formatHex(nonce)));
-		return new AuthorizeResponse(client.authorizeUrl(state, p.email()));
+				String.valueOf(Instant.now().getEpochSecond() + STATE_TTL_SECONDS), HexFormat.of().formatHex(nonce),
+				wantMail ? "mail" : "cal"));
+		return new AuthorizeResponse(wantMail ? client.authorizeUrl(state, p.email(), true) : client.authorizeUrl(state, p.email()));
+	}
+
+	private static boolean mailGranted(CalConnection c) {
+		return c != null && c.isConnected() && MicrosoftClient.hasMail(c.getScopes());
 	}
 
 	/** Handles Microsoft's redirect. Runs without a Utessa session: identity comes only from the signed state. */
@@ -160,8 +178,9 @@ public class MicrosoftCalendarService {
 		String[] parts = payload.split("\\|");
 		UUID orgId;
 		UUID userId;
+		boolean mail = parts.length > 5 && "mail".equals(parts[5]);
 		try {
-			if (parts.length < 5 || !"mcal".equals(parts[0])) {
+			if (parts.length < 5 || !("mcal".equals(parts[0]) || TeamMailConnector.MICROSOFT_STATE.equals(parts[0]))) {
 				return new CallbackResult(false, "The Microsoft sign-in link was not valid. Start again from Utessa.");
 			}
 			if (Long.parseLong(parts[3]) < Instant.now().getEpochSecond()) {
@@ -182,9 +201,13 @@ public class MicrosoftCalendarService {
 		UUID prevOrg = TenantContext.getOrganizationId();
 		UUID prevUser = TenantContext.getUserId();
 		String prevRole = TenantContext.getRole();
+		TeamMailConnector team = TeamMailConnector.MICROSOFT_STATE.equals(parts[0]) && teamMail != null ? teamMail.getIfAvailable() : null;
+		if (TeamMailConnector.MICROSOFT_STATE.equals(parts[0]) && team == null) {
+			return new CallbackResult(false, "Team mailboxes are not available.");
+		}
 		TenantContext.set(orgId, userId, membership.getRole().name());
 		try {
-			return connect(orgId, userId, code);
+			return team != null ? team.connectTeamMailbox(MS, orgId, userId, code) : connect(orgId, userId, code, mail);
 		} finally {
 			if (prevOrg == null) {
 				TenantContext.clear();
@@ -194,10 +217,10 @@ public class MicrosoftCalendarService {
 		}
 	}
 
-	private CallbackResult connect(UUID orgId, UUID userId, String code) {
+	private CallbackResult connect(UUID orgId, UUID userId, String code, boolean mail) {
 		JsonNode token;
 		try {
-			token = client.exchangeCode(code);
+			token = mail ? client.exchangeCode(code, true) : client.exchangeCode(code);
 		} catch (MicrosoftApiException ex) {
 			log.warn("Microsoft sign-in failed: {}", ex.getMessage());
 			return new CallbackResult(false, "Microsoft sign-in failed: " + ex.getMessage());
@@ -244,7 +267,8 @@ public class MicrosoftCalendarService {
 		}
 		audit.record(orgId, userId, userId, CalendarAudit.MS_CONNECTED,
 				(c.getAccountEmail() == null ? "Microsoft account" : c.getAccountEmail()) + " (Microsoft 365)");
-		return new CallbackResult(true, "Outlook Calendar is connected" + (c.getAccountEmail() == null ? "." : " as " + c.getAccountEmail() + "."));
+		return new CallbackResult(true, (MicrosoftClient.hasMail(granted) ? "Outlook email and calendar are connected" : "Outlook Calendar is connected")
+				+ (c.getAccountEmail() == null ? "." : " as " + c.getAccountEmail() + "."));
 	}
 
 	@Transactional

@@ -67,6 +67,8 @@ public class SecurityConfig {
 						.requestMatchers(HttpMethod.POST, "/api/v1/invites/*/accept").permitAll()
 						// Marketing unsubscribe / preferences and review pages: the secret link token is the key
 						.requestMatchers("/api/v1/public/mkt/**").permitAll()
+						// Offices without Utessa: secure referral links (link + emailed code) and the practice's referral form
+						.requestMatchers("/api/v1/public/referrals/**").permitAll()
 						.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 						.anyRequest().authenticated()
 				)

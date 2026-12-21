@@ -29,6 +29,10 @@ public class CalendarAudit {
 	public static final String MEETING_CREATED = "MEETING_CREATED";
 	public static final String MEETING_UPDATED = "MEETING_UPDATED";
 	public static final String MEETING_CANCELLED = "MEETING_CANCELLED";
+	/** Shared team mailboxes (Inbox phase 3). */
+	public static final String TEAM_MAILBOX_CONNECTED = "TEAM_MAILBOX_CONNECTED";
+	public static final String TEAM_MAILBOX_REMOVED = "TEAM_MAILBOX_REMOVED";
+	public static final String TEAM_MAILBOX_MEMBERS = "TEAM_MAILBOX_MEMBERS";
 
 	private final CalAuditRepository repo;
 	private final UserRepository users;

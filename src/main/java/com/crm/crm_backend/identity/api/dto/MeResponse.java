@@ -30,6 +30,8 @@ public record MeResponse(
 		/** Welcome tours this person has already seen ("welcome" or a module id). */
 		Set<String> toursSeen,
 		/** The practice requires two-step sign-in and this person hasn't set it up: only the setup screen works. */
-		boolean twoStepSetupRequired
+		boolean twoStepSetupRequired,
+		/** No paid plan for Patient Access: only its referral pages work. */
+		boolean referralsOnly
 ) {
 }

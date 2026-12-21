@@ -340,7 +340,7 @@ public class SampleDataService {
 		fax(c, "IN", baylor.getFax(), baylor.getName(), victor, "Discharge summary – Victor Ramos", "Medical records", "FILED", false, null,
 				List.of("DISCHARGE SUMMARY", "Patient: Victor Ramos   DOB: 09/21/1963", "Admitted for acute decompensated heart failure.", "Follow up with cardiology within 7 days."),
 				now.minus(10, ChronoUnit.DAYS));
-		fax(c, "OUT", patel.getFax(), patel.getName(), priya, "Visit note: Priya Nair", "Medical records", "QUEUED", true, "Visit note for your records.",
+		fax(c, "OUT", patel.getFax(), patel.getName(), priya, "Visit note: Priya Nair", "Medical records", "DELIVERED", true, "Visit note for your records.",
 				List.of("VISIT NOTE", "Patient: Priya Nair   DOB: 05/03/1990", "Seen for palpitations. Holter normal. Follow up as needed."),
 				now.minus(1, ChronoUnit.DAYS));
 
@@ -829,7 +829,7 @@ public class SampleDataService {
 		c.track("fax", saved.getId());
 		c.backdate("crm_faxes", saved.getId(), at);
 		if (p != null) {
-			activity(c, p, ActivityType.SYSTEM, ("IN".equals(dir) ? "Fax filed: " + docType + " from " : "Fax queued to ") + party, subject, null, at);
+			activity(c, p, ActivityType.SYSTEM, ("IN".equals(dir) ? "Fax filed: " + docType + " from " : "Fax delivered to ") + party, subject, null, at);
 		}
 	}
 

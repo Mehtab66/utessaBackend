@@ -22,7 +22,6 @@ import com.crm.crm_backend.crm.domain.LeadStatus;
 import com.crm.crm_backend.crm.domain.OpportunityStage;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
-import com.crm.crm_backend.crm.domain.ReferralStatus;
 import com.crm.crm_backend.crm.domain.Recall;
 import com.crm.crm_backend.crm.infrastructure.AppointmentRepository;
 import com.crm.crm_backend.crm.infrastructure.RecallRepository;
@@ -137,6 +136,7 @@ public class AppointmentService {
 			support.log(principal, ActivityType.MEETING, patient.getId(), saved.getOpportunityId(), saved.getReferralId(),
 					"Appointment rescheduled: " + saved.getTitle(),
 					"From " + format(previousStart) + " to " + format(saved.getStartsAt()));
+			referralService.visitChanged(principal, saved);
 		}
 		if (previousStatus != saved.getStatus()) {
 			afterStatusChange(principal, saved, patient, previousStatus);
@@ -173,19 +173,19 @@ public class AppointmentService {
 	private void afterBooked(UserPrincipal principal, Appointment a, Patient patient) {
 		patientService.advanceForAppointment(principal, patient, LeadStatus.APPOINTMENT_SCHEDULED);
 		opportunityService.advance(principal, a.getOpportunityId(), OpportunityStage.CONSULT_SCHEDULED);
-		referralService.advance(principal, a.getReferralId(), ReferralStatus.SCHEDULED);
+		referralService.visitChanged(principal, a);
 	}
 
 	private void afterStatusChange(UserPrincipal principal, Appointment a, Patient patient, AppointmentStatus previous) {
 		String reason = a.getCancelReason() == null ? null : "Reason: " + a.getCancelReason();
 		support.log(principal, ActivityType.STATUS_CHANGE, patient.getId(), a.getOpportunityId(), a.getReferralId(),
 				a.getTitle() + ": " + CrmSupport.humanize(previous) + " → " + CrmSupport.humanize(a.getStatus()), reason);
+		referralService.visitChanged(principal, a);
 		switch (a.getStatus()) {
 			case COMPLETED, CHECKED_IN -> {
 				patientService.advanceForAppointment(principal, patient, LeadStatus.SHOWED);
 				if (a.getStatus() == AppointmentStatus.COMPLETED) {
 					opportunityService.advance(principal, a.getOpportunityId(), OpportunityStage.CONSULT_COMPLETED);
-					referralService.advance(principal, a.getReferralId(), ReferralStatus.COMPLETED);
 				}
 			}
 			case NO_SHOW, CANCELLED -> addToRecallList(principal, a, patient);
