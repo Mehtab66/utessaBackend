@@ -175,6 +175,7 @@ public class NetworkPractices {
 		Integer left = sendsLeft(org);
 		Integer perMonth = left == null ? null : freeMonthlySends;
 		boolean twoStepOn = twoStep.enabled(p.userId());
+		int waiting = referralsWaiting(org);
 		return jdbc.query("SELECT * FROM network_practices WHERE organization_id = ?", (rs, i) -> new MyPractice(rs.getString("status"), rs.getString("npi"),
 				rs.getString("legal_name"), rs.getString("registry_phone"), rs.getString("registry_address"), rs.getString("display_name"),
 				rs.getString("specialty"), rs.getString("services"), rs.getString("insurances"), rs.getString("phone"), rs.getString("fax"),
@@ -182,9 +183,20 @@ public class NetworkPractices {
 				rs.getBoolean("listed"), rs.getString("notify_email"), rs.getObject("owner_user_id", UUID.class),
 				canEdit && "PENDING".equals(rs.getString("status")) && rs.getString("code_enc") != null ? cipher.decrypt(rs.getString("code_enc")) : null,
 				rs.getString("reject_reason"), rs.getString("terms_accepted_by_name"), rs.getTimestamp("terms_accepted_at").toInstant(), canEdit, twoStepOn,
-				left, perMonth), org).stream().findFirst()
+				left, perMonth, waiting), org).stream().findFirst()
 				.orElseGet(() -> new MyPractice("NONE", null, null, null, null, null, null, null, null, null, null, null, null, null, null, true, true,
-						p.email(), null, null, null, null, null, canEdit, twoStepOn, left, perMonth));
+						p.email(), null, null, null, null, null, canEdit, twoStepOn, left, perMonth, waiting));
+	}
+
+	/** The sender's side of {@link #waiting}: secure links of ours whose reader already owns a verified practice. */
+	private int referralsWaiting(UUID org) {
+		Integer n = jdbc.queryForObject("SELECT COUNT(DISTINCT l.referral_id) FROM crm_referral_links l JOIN crm_referrals r ON r.id = l.referral_id "
+				+ "WHERE l.organization_id = ? AND l.audience = 'RECEIVER' AND l.revoked_at IS NULL AND l.locked_at IS NULL AND l.expires_at > NOW() "
+				+ "AND r.closed_at IS NULL AND r.status NOT IN ('DRAFT', 'DECLINED', 'REPORT_RECEIVED') AND EXISTS (SELECT 1 FROM users u "
+				+ "JOIN memberships m ON m.user_id = u.id AND m.role = 'OWNER' JOIN network_practices n ON n.organization_id = m.organization_id "
+				+ "WHERE LOWER(u.email) = LOWER(l.email) AND u.email_verified AND n.status = 'VERIFIED' AND n.organization_id <> l.organization_id)",
+				Integer.class, org);
+		return n == null ? 0 : n;
 	}
 
 	/**

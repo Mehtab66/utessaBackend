@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -51,35 +52,41 @@ public class AvailityClient implements EligibilityClient {
 	private static final Set<String> OFFICE = Set.of("98", "BY", "BZ", "A0", "A3");
 	private static final Duration LIST_AGE = Duration.ofHours(24);
 
-	private final EligibilityConfig config;
-	private final String base;
 	private final String tokenUrl;
 	private final long pollMs;
 	private final Duration patience;
 	private final ObjectMapper json = new ObjectMapper();
 	private final HttpClient http;
 
-	private String token;
-	private Instant tokenUntil = Instant.EPOCH;
-	private volatile Map<String, Insurer> insurers = Map.of();
-	private volatile Instant insurersAt = Instant.EPOCH;
+	/** One sign-in per account: a practice's checks never use another one's. */
+	private final Map<Keys, Session> sessions = new ConcurrentHashMap<>();
+	/** The insurers and their rules, by Availity address. The same for every account. */
+	private final Map<String, InsurerList> lists = new ConcurrentHashMap<>();
+
+	private record Keys(String clientId, String clientSecret, String scope) {
+	}
+
+	private static class Session {
+		private String token;
+		private Instant until = Instant.EPOCH;
+	}
+
+	private static class InsurerList {
+		private volatile Map<String, Insurer> insurers = Map.of();
+		private volatile Instant at = Instant.EPOCH;
+	}
 
 	/** rules: what this insurer allows and needs, by field name. */
 	private record Insurer(String id, String name, JsonNode rules) {
 	}
 
-	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
-			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:8000}") long pollMs,
-			@Value("${availity.patience-seconds:120}") long patienceSeconds) {
-		this(config, base, tokenUrl, pollMs, patienceSeconds, "");
+	public AvailityClient(String tokenUrl, long pollMs, long patienceSeconds) {
+		this(tokenUrl, pollMs, patienceSeconds, "");
 	}
 
 	@Autowired
-	public AvailityClient(EligibilityConfig config, @Value("${availity.base-url:https://build.api.availity.com/sandbox}") String base,
-			@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:8000}") long pollMs,
+	public AvailityClient(@Value("${availity.token-url:https://avlogin.availity.com/oauth/v1/token}") String tokenUrl, @Value("${availity.poll-ms:8000}") long pollMs,
 			@Value("${availity.patience-seconds:120}") long patienceSeconds, @Value("${availity.https-proxy:}") String httpsProxy) {
-		this.config = config;
-		this.base = base.replaceAll("/+$", "");
 		this.tokenUrl = tokenUrl.trim();
 		this.pollMs = pollMs;
 		this.patience = Duration.ofSeconds(patienceSeconds);
@@ -122,21 +129,42 @@ public class AvailityClient implements EligibilityClient {
 		return builder.build();
 	}
 
-	/** Availity refused our sign-in, or our account may not use this API. */
+	/** Availity refused the sign-in, or the account may not use this API. blocked: its firewall stopped our server, so the keys are not the reason. */
 	private static class RefusedException extends RuntimeException {
+		private final boolean blocked;
+
+		RefusedException(boolean blocked) {
+			this.blocked = blocked;
+		}
+	}
+
+	@Override
+	public SignIn signIn(Account a) {
+		sessions.remove(keys(a)); // ask Availity now, not our memory
+		try {
+			token(a);
+			return SignIn.OK;
+		} catch (RefusedException ex) {
+			return ex.blocked ? SignIn.BLOCKED : SignIn.REFUSED;
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			return SignIn.NO_ANSWER;
+		} catch (IOException ex) {
+			return SignIn.NO_ANSWER;
+		}
 	}
 
 	// ── the check ───────────────────────────────────────────────────────
 
 	@Override
-	public Answer check(Question q) {
-		if (!config.on()) {
+	public Answer check(Account a, Question q) {
+		if (!a.on()) {
 			return Answer.problem("OFF", "Insurance checks are turned off.", false);
 		}
 		try {
 			Map<String, String> form;
-			if (config.live()) {
-				Insurer insurer = insurer(q.payerId());
+			if (a.live()) {
+				Insurer insurer = insurer(a, q.payerId());
 				form = form(q, insurer == null ? null : insurer.rules());
 				String lacking = lacking(form, insurer);
 				if (lacking != null) {
@@ -145,10 +173,12 @@ public class AvailityClient implements EligibilityClient {
 			} else {
 				form = demo(q.payerId()); // never anything about the patient
 			}
-			return ask(form, q);
+			return ask(a, form, q);
 		} catch (RefusedException ex) {
 			log.error("The eligibility check did not go through to Availity; the reason is in the error just before this one.");
-			return Answer.problem("KEY", "Utessa's connection to Availity does not work. Please contact Utessa support.", false);
+			return Answer.problem("KEY", a.own() && !ex.blocked
+					? "Availity did not accept your practice's keys. An owner or admin can check them on the Integrations page."
+					: "Utessa's connection to Availity does not work. Please contact Utessa support.", false);
 		} catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();
 			return Answer.problem("NETWORK", "The check was stopped.", true);
@@ -202,12 +232,12 @@ public class AvailityClient implements EligibilityClient {
 			new Payer("BPHP01", "BluePeak Health Plan (sandbox, ended)"), new Payer("SCB001", "SummitCare Benefits (sandbox, active)"),
 			new Payer("NSBP01", "Northstar Benefit Plan (sandbox, not found)"));
 
-	private Answer ask(Map<String, String> form, Question q) throws IOException, InterruptedException {
-		HttpResponse<String> res = send("POST", COVERAGES, body(form));
+	private Answer ask(Account a, Map<String, String> form, Question q) throws IOException, InterruptedException {
+		HttpResponse<String> res = send(a, "POST", COVERAGES, body(form));
 		Instant until = Instant.now().plus(patience);
 		String lastId = "";
 		for (int round = 0;; round++) {
-			if (!config.live()) {
+			if (!a.live()) {
 				// Test mode only: Availity's sandbox answers carry made-up members, never a patient. Never logged in live mode.
 				log.info("Availity sandbox reply {}: HTTP {} location={} body={}", round, res.statusCode(), res.headers().firstValue("Location").orElse("-"),
 						res.body() == null ? "" : CrmSupport.truncate(res.body().replaceAll("\\s+", " "), 3000));
@@ -216,12 +246,12 @@ public class AvailityClient implements EligibilityClient {
 			if (res.statusCode() == 429 || res.statusCode() >= 500) {
 				return Answer.problem(String.valueOf(res.statusCode()), "Availity is busy.", true);
 			}
-			if (!config.live() && res.statusCode() == 400 && !lastId.isEmpty() && n != null && "path.identifier".equals(text(n.path("errors").path(0), "field"))
+			if (!a.live() && res.statusCode() == 400 && !lastId.isEmpty() && n != null && "path.identifier".equals(text(n.path("errors").path(0), "field"))
 					&& Instant.now().isBefore(until)) {
 				// Availity's sandbox sometimes does not know its own answer yet: look again a little later
 				Thread.sleep(waitBefore(round, until));
 				log.info("Availity sandbox: looking again with id {}", lastId);
-				res = send("GET", COVERAGES + "/" + URLEncoder.encode(lastId, StandardCharsets.UTF_8), null);
+				res = send(a, "GET", COVERAGES + "/" + URLEncoder.encode(lastId, StandardCharsets.UTF_8), null);
 				continue;
 			}
 			if (n == null || res.statusCode() >= 300) {
@@ -243,10 +273,10 @@ public class AvailityClient implements EligibilityClient {
 			}
 			Thread.sleep(waitBefore(round, until));
 			lastId = id;
-			if (!config.live()) {
+			if (!a.live()) {
 				log.info("Availity sandbox: looking again with id {}", id);
 			}
-			res = send("GET", COVERAGES + "/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
+			res = send(a, "GET", COVERAGES + "/" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
 		}
 	}
 
@@ -502,18 +532,19 @@ public class AvailityClient implements EligibilityClient {
 	// ── insurers ────────────────────────────────────────────────────────
 
 	/** Every insurer Availity can ask, with its rules. Kept for a day. */
-	private Map<String, Insurer> insurers() throws IOException, InterruptedException {
-		if (insurersAt.plus(LIST_AGE).isAfter(Instant.now())) {
-			return insurers;
+	private Map<String, Insurer> insurers(Account a) throws IOException, InterruptedException {
+		InsurerList list = list(a);
+		if (list.at.plus(LIST_AGE).isAfter(Instant.now())) {
+			return list.insurers;
 		}
-		synchronized (this) {
-			if (insurersAt.plus(LIST_AGE).isAfter(Instant.now())) {
-				return insurers;
+		synchronized (list) {
+			if (list.at.plus(LIST_AGE).isAfter(Instant.now())) {
+				return list.insurers;
 			}
 			Map<String, Insurer> all = new LinkedHashMap<>();
 			int seen = 0;
 			for (int page = 0; page < 100; page++) {
-				HttpResponse<String> res = send("GET", "/configurations?type=270&limit=50&offset=" + seen, null);
+				HttpResponse<String> res = send(a, "GET", "/configurations?type=270&limit=50&offset=" + seen, null);
 				JsonNode n = res.statusCode() == 200 ? read(res.body()) : null;
 				if (n == null) {
 					log.warn("The insurer list was not loaded: HTTP {}", res.statusCode());
@@ -530,29 +561,33 @@ public class AvailityClient implements EligibilityClient {
 					break;
 				}
 			}
-			insurers = all;
-			insurersAt = Instant.now();
+			list.insurers = all;
+			list.at = Instant.now();
 			return all;
 		}
 	}
 
-	private Insurer insurer(String id) throws InterruptedException {
+	private InsurerList list(Account a) {
+		return lists.computeIfAbsent(a.base(), x -> new InsurerList());
+	}
+
+	private Insurer insurer(Account a, String id) throws InterruptedException {
 		try {
-			return insurers().get(id);
+			return insurers(a).get(id);
 		} catch (IOException ex) {
-			return insurers.get(id); // yesterday's rules, or none: Availity checks the fields too
+			return list(a).insurers.get(id); // yesterday's rules, or none: Availity checks the fields too
 		}
 	}
 
 	@Override
-	public List<Payer> payers(String query) {
+	public List<Payer> payers(Account a, String query) {
 		String q = query.toLowerCase(Locale.ROOT);
-		if (!config.live()) {
+		if (!a.live()) {
 			// Test mode: the sandbox's made-up insurers. Every check sends Availity's made-up member anyway.
 			return SANDBOX_INSURERS.stream().filter(p -> p.name().toLowerCase(Locale.ROOT).contains(q) || p.id().equalsIgnoreCase(query)).toList();
 		}
 		try {
-			return insurers().values().stream().filter(i -> i.name().toLowerCase(Locale.ROOT).contains(q) || i.id().equalsIgnoreCase(query))
+			return insurers(a).values().stream().filter(i -> i.name().toLowerCase(Locale.ROOT).contains(q) || i.id().equalsIgnoreCase(query))
 					.sorted(Comparator.comparing((Insurer i) -> !i.name().toLowerCase(Locale.ROOT).startsWith(q)).thenComparing(i -> i.name().toLowerCase(Locale.ROOT)))
 					.limit(15).map(i -> new Payer(i.id(), i.name())).toList();
 		} catch (InterruptedException ex) {
@@ -565,45 +600,59 @@ public class AvailityClient implements EligibilityClient {
 
 	// ── the connection ──────────────────────────────────────────────────
 
-	private HttpResponse<String> send(String method, String path, String form) throws IOException, InterruptedException {
-		HttpResponse<String> res = once(method, path, form);
+	private HttpResponse<String> send(Account a, String method, String path, String form) throws IOException, InterruptedException {
+		HttpResponse<String> res = once(a, method, path, form);
 		if (res.statusCode() == 401) {
-			synchronized (this) {
-				tokenUntil = Instant.EPOCH; // it ended earlier than promised
-			}
-			res = once(method, path, form);
+			sessions.remove(keys(a)); // it ended earlier than promised
+			res = once(a, method, path, form);
 		}
 		if (res.statusCode() == 401 || res.statusCode() == 403) {
-			String body = res.body() == null ? "" : res.body().toLowerCase(Locale.ROOT);
-			if (body.contains("cloudflare")) {
+			boolean blocked = blocked(res);
+			if (blocked) {
 				log.error("Availity's firewall (Cloudflare) blocked this server: HTTP {} for {}. Availity blocks servers outside the US; ask Availity support with the Ray ID.",
 						res.statusCode(), path.replaceAll("\\?.*", ""));
 			} else {
 				log.error("Availity refused the request: HTTP {} for {}.", res.statusCode(), path.replaceAll("\\?.*", ""));
 			}
-			throw new RefusedException();
+			throw new RefusedException(blocked);
 		}
 		return res;
 	}
 
-	private HttpResponse<String> once(String method, String path, String form) throws IOException, InterruptedException {
-		HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(60)).header("Authorization", "Bearer " + token())
+	/** Availity's firewall answers with its own web page. */
+	private static boolean blocked(HttpResponse<String> res) {
+		return res.body() != null && res.body().toLowerCase(Locale.ROOT).contains("cloudflare");
+	}
+
+	private HttpResponse<String> once(Account a, String method, String path, String form) throws IOException, InterruptedException {
+		HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(a.base() + path)).timeout(Duration.ofSeconds(60)).header("Authorization", "Bearer " + token(a))
 				.header("Accept", "application/json").header("Content-Type", "application/json"); // on every request, as Availity's own collection sends it
 		return http.send(b.method(method, form == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(form)).build(),
 				HttpResponse.BodyHandlers.ofString());
 	}
 
-	/** Good for about fifteen minutes; shared by all checks. */
-	private synchronized String token() throws IOException, InterruptedException {
-		if (Instant.now().isBefore(tokenUntil)) {
-			return token;
+	private static Keys keys(Account a) {
+		return new Keys(a.clientId(), a.clientSecret(), a.scope());
+	}
+
+	/** Good for about fifteen minutes; shared by the checks of this account. */
+	private String token(Account a) throws IOException, InterruptedException {
+		Session session = sessions.computeIfAbsent(keys(a), x -> new Session());
+		synchronized (session) {
+			if (!Instant.now().isBefore(session.until)) {
+				signIn(a, session);
+			}
+			return session.token;
 		}
+	}
+
+	private void signIn(Account a, Session session) throws IOException, InterruptedException {
 		Map<String, String> form = new LinkedHashMap<>();
 		form.put("grant_type", "client_credentials");
-		form.put("client_id", config.clientId());
-		form.put("client_secret", config.clientSecret());
-		if (!config.scope().isEmpty()) {
-			form.put("scope", config.scope());
+		form.put("client_id", a.clientId());
+		form.put("client_secret", a.clientSecret());
+		if (!a.scope().isEmpty()) {
+			form.put("scope", a.scope());
 		}
 		HttpResponse<String> res = http.send(HttpRequest.newBuilder(URI.create(tokenUrl)).timeout(Duration.ofSeconds(30))
 				.header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json")
@@ -614,11 +663,10 @@ public class AvailityClient implements EligibilityClient {
 		}
 		if (res.statusCode() >= 300 || n == null || text(n, "access_token").isEmpty()) {
 			log.error("Availity sign-in at {} failed: HTTP {} {}", tokenUrl, res.statusCode(), n == null ? "" : text(n, "error"));
-			throw new RefusedException();
+			throw new RefusedException(blocked(res));
 		}
-		token = text(n, "access_token");
-		tokenUntil = Instant.now().plusSeconds(Math.max(10, n.path("expires_in").asLong(300) - 30));
-		return token;
+		session.token = text(n, "access_token");
+		session.until = Instant.now().plusSeconds(Math.max(10, n.path("expires_in").asLong(300) - 30));
 	}
 
 	/** The check as JSON. Service types go as a list. */

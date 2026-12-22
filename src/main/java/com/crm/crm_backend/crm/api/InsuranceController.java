@@ -14,12 +14,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.crm.crm_backend.crm.api.dto.InsuranceDtos.AccountBody;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.CheckBody;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.CoverageBody;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.InsuranceInfo;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.Settings;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.SettingsBody;
 import com.crm.crm_backend.crm.application.AccessLog;
+import com.crm.crm_backend.crm.application.AvailityAccounts;
 import com.crm.crm_backend.crm.application.EligibilityChecks;
 import com.crm.crm_backend.crm.application.EligibilityClient.Payer;
 import com.crm.crm_backend.crm.application.InsuranceService;
@@ -35,11 +37,13 @@ public class InsuranceController {
 	private final InsuranceService insurance;
 	private final EligibilityChecks checks;
 	private final AccessLog access;
+	private final AvailityAccounts accounts;
 
-	public InsuranceController(InsuranceService insurance, EligibilityChecks checks, AccessLog access) {
+	public InsuranceController(InsuranceService insurance, EligibilityChecks checks, AccessLog access, AvailityAccounts accounts) {
 		this.insurance = insurance;
 		this.checks = checks;
 		this.access = access;
+		this.accounts = accounts;
 	}
 
 	@GetMapping("/patients/{id}")
@@ -81,5 +85,18 @@ public class InsuranceController {
 	@PutMapping("/settings")
 	public Settings saveSettings(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody SettingsBody body) {
 		return insurance.saveSettings(principal, body);
+	}
+
+	/** The practice's own Availity account. */
+	@PutMapping("/account")
+	public Settings connect(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody AccountBody body) {
+		accounts.connect(principal, body);
+		return insurance.settings(principal);
+	}
+
+	@DeleteMapping("/account")
+	public Settings disconnect(@AuthenticationPrincipal UserPrincipal principal) {
+		accounts.disconnect(principal);
+		return insurance.settings(principal);
 	}
 }

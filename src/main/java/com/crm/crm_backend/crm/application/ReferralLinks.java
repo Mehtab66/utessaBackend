@@ -198,15 +198,17 @@ public class ReferralLinks {
 
 	/** Referrals that still need something from this person, sent to their proven email by a link that still works. */
 	List<WaitingReferral> waiting(UUID userId, UUID ownOrg) {
-		record Row(UUID id, UUID org, Instant sentAt, Instant openedAt, String token) {
+		record Row(UUID id, UUID org, Instant sentAt, Instant openedAt, String token, boolean senderChecked) {
 		}
-		return jdbc.query("SELECT l.id, l.organization_id, l.created_at, l.opened_at, l.token_enc FROM crm_referral_links l "
+		return jdbc.query("SELECT l.id, l.organization_id, l.created_at, l.opened_at, l.token_enc, EXISTS (SELECT 1 FROM network_practices n "
+				+ "WHERE n.organization_id = l.organization_id AND n.status = 'VERIFIED') FROM crm_referral_links l "
 				+ "JOIN users u ON LOWER(u.email) = LOWER(l.email) AND u.email_verified JOIN crm_referrals r ON r.id = l.referral_id "
 				+ "WHERE u.id = ? AND l.audience = 'RECEIVER' AND l.organization_id <> ? AND l.revoked_at IS NULL AND l.locked_at IS NULL "
 				+ "AND l.expires_at > NOW() AND r.closed_at IS NULL AND r.status NOT IN ('DECLINED', 'REPORT_RECEIVED') ORDER BY l.created_at DESC", (rs, i) -> new Row(rs.getObject(1, UUID.class),
-						rs.getObject(2, UUID.class), rs.getTimestamp(3).toInstant(), instant(rs, "opened_at"), rs.getString(5)), userId, ownOrg)
+						rs.getObject(2, UUID.class), rs.getTimestamp(3).toInstant(), instant(rs, "opened_at"), rs.getString(5),
+						rs.getBoolean(6)), userId, ownOrg)
 				.stream().map(w -> new WaitingReferral(w.id(), TenantContext.callAs(w.org(), () -> letterheads.of(w.org()).name()), w.sentAt(),
-						w.openedAt(), cipher.decrypt(w.token()))).toList();
+						w.openedAt(), cipher.decrypt(w.token()), w.senderChecked())).toList();
 	}
 
 	/** The link that opens this referral right now, or null. */

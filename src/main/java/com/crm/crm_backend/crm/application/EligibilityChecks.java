@@ -27,6 +27,7 @@ import com.crm.crm_backend.billing.domain.BillingModule;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.Check;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.Coverage;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.InsuranceInfo;
+import com.crm.crm_backend.crm.application.EligibilityClient.Account;
 import com.crm.crm_backend.crm.application.EligibilityClient.Answer;
 import com.crm.crm_backend.crm.application.EligibilityClient.Payer;
 import com.crm.crm_backend.crm.application.EligibilityClient.Person;
@@ -63,7 +64,7 @@ public class EligibilityChecks {
 
 	private final JdbcTemplate jdbc;
 	private final InsuranceService insurance;
-	private final EligibilityConfig config;
+	private final AvailityAccounts accounts;
 	private final EligibilityClient client;
 	private final TokenCipher cipher;
 	private final CrmSupport support;
@@ -82,12 +83,12 @@ public class EligibilityChecks {
 	@Value("${eligibility.job-enabled:true}")
 	private boolean jobEnabled;
 
-	public EligibilityChecks(JdbcTemplate jdbc, InsuranceService insurance, EligibilityConfig config, EligibilityClient client, TokenCipher cipher,
+	public EligibilityChecks(JdbcTemplate jdbc, InsuranceService insurance, AvailityAccounts accounts, EligibilityClient client, TokenCipher cipher,
 			CrmSupport support, PatientRepository patients, ReferralRepository referrals, TaskService tasks, EntitlementService entitlements,
 			PlatformTransactionManager tm) {
 		this.jdbc = jdbc;
 		this.insurance = insurance;
-		this.config = config;
+		this.accounts = accounts;
 		this.client = client;
 		this.cipher = cipher;
 		this.support = support;
@@ -107,9 +108,10 @@ public class EligibilityChecks {
 		Referral r = referral(patientId, referralId);
 		Coverage first = insurance.coverage(p, InsuranceService.PRIMARY, r);
 		Coverage second = insurance.coverage(p, InsuranceService.SECONDARY, r);
+		Account a = accounts.of(support.orgId());
 		List<Check> checks = jdbc.query("SELECT * FROM crm_eligibility_checks WHERE organization_id = ? AND patient_id = ? ORDER BY created_at DESC LIMIT 20",
-				(rs, i) -> check(rs, first, second), support.orgId(), patientId);
-		return new InsuranceInfo(config.mode(), problem(support.orgId()), "SELF_PAY".equals(p.getCoverageType()) && first == null, first, second,
+				(rs, i) -> check(rs, first, second, a.live()), support.orgId(), patientId);
+		return new InsuranceInfo(a.mode(), problem(support.orgId(), a), "SELF_PAY".equals(p.getCoverageType()) && first == null, first, second,
 				insurance.missing(p, first), second == null ? List.of() : insurance.missing(p, second), checks);
 	}
 
@@ -118,12 +120,12 @@ public class EligibilityChecks {
 				.orElseThrow(() -> ApiException.notFound("Referral not found."));
 	}
 
-	private Check check(ResultSet rs, Coverage first, Coverage second) throws SQLException {
+	private Check check(ResultSet rs, Coverage first, Coverage second, boolean live) throws SQLException {
 		Coverage now = InsuranceService.PRIMARY.equals(rs.getString("coverage_rank")) ? first : second;
 		return new Check(rs.getObject("id", UUID.class), rs.getString("coverage_rank"), rs.getString("reason"), rs.getString("status"), rs.getString("outcome"),
 				rs.getString("payer_name"), rs.getString("member_id"), rs.getObject("visit_on", LocalDate.class), open(rs.getString("summary_enc")),
 				rs.getString("error_text"), rs.getBoolean("test_mode"),
-				rs.getBoolean("test_mode") != config.live() && fits(now, rs.getString("payer_id"), rs.getString("member_id")),
+				rs.getBoolean("test_mode") != live && fits(now, rs.getString("payer_id"), rs.getString("member_id")),
 				rs.getString("requested_by_name"), rs.getTimestamp("created_at").toInstant(),
 				rs.getTimestamp("finished_at") == null ? null : rs.getTimestamp("finished_at").toInstant());
 	}
@@ -152,12 +154,15 @@ public class EligibilityChecks {
 	}
 
 	/** Why this practice can't check anything now, or null. */
-	private String problem(UUID org) {
-		if (!config.on()) {
-			return "Utessa can't ask insurers yet. Call the insurer or use its website, then record the result.";
+	private String problem(UUID org, Account a) {
+		if (!a.on()) {
+			return (a.own() ? "Your practice's Availity connection does not work. An owner or admin can check it on the Integrations page."
+					: "Your practice is not connected to Availity yet. An owner or admin can connect it on the Integrations page.")
+					+ " Until then, call the insurer or use its website, then record the result.";
 		}
-		if (config.live() && insurance.used(org) >= config.monthlyLimit()) {
-			return "Your practice used its " + config.monthlyLimit() + " insurance checks for this month. Please contact Utessa support.";
+		if (a.live() && insurance.used(org, a.own()) >= a.monthlyLimit()) {
+			return "Your practice used its " + a.monthlyLimit() + " insurance checks for this month. "
+					+ (a.own() ? "An owner or admin can change the limit on the Integrations page." : "Please contact Utessa support.");
 		}
 		return null;
 	}
@@ -165,10 +170,11 @@ public class EligibilityChecks {
 	public List<Payer> payers(UserPrincipal who, String q) {
 		InsuranceService.requireAccess(who);
 		String query = CrmSupport.clean(q);
-		if (!config.on() || query == null || query.length() < 2) { // test mode lists Availity's sandbox insurers
+		Account a = accounts.of(support.orgId());
+		if (!a.on() || query == null || query.length() < 2) { // test mode lists Availity's sandbox insurers
 			return List.of();
 		}
-		return client.payers(CrmSupport.truncate(query, 80));
+		return client.payers(a, CrmSupport.truncate(query, 80));
 	}
 
 	// ── asking ──────────────────────────────────────────────────────────
@@ -178,7 +184,8 @@ public class EligibilityChecks {
 		InsuranceService.requireAccess(who);
 		String r = rank == null ? InsuranceService.PRIMARY : rank;
 		InsuranceService.requireRank(r);
-		String problem = problem(support.orgId());
+		Account a = accounts.of(support.orgId());
+		String problem = problem(support.orgId(), a);
 		if (problem != null) {
 			throw ApiException.conflict(problem);
 		}
@@ -192,18 +199,18 @@ public class EligibilityChecks {
 		// An earlier try may be waiting for its next turn: this click asks right now
 		boolean added = Boolean.TRUE.equals(tx.execute(s -> jdbc.update(
 				"UPDATE crm_eligibility_checks SET next_attempt_at = NOW() WHERE patient_id = ? AND coverage_rank = ? AND status = 'QUEUED'", patientId, r) > 0
-				|| queue(who, p, ref, r, "STAFF")));
+				|| queue(who, p, ref, r, "STAFF", a)));
 		if (!added) {
 			throw ApiException.conflict("This check is already running.");
 		}
 		start();
 	}
 
-	private boolean queue(UserPrincipal who, Patient p, Referral r, String rank, String reason) {
-		return jdbc.update("INSERT INTO crm_eligibility_checks (id, organization_id, patient_id, referral_id, coverage_rank, reason, status, visit_on, test_mode, "
-				+ "requested_by, requested_by_name) VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?) "
+	private boolean queue(UserPrincipal who, Patient p, Referral r, String rank, String reason, Account a) {
+		return jdbc.update("INSERT INTO crm_eligibility_checks (id, organization_id, patient_id, referral_id, coverage_rank, reason, status, visit_on, test_mode, own_account, "
+				+ "requested_by, requested_by_name) VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?) "
 				+ "ON CONFLICT (patient_id, coverage_rank) WHERE status <> 'DONE' DO NOTHING",
-				UUID.randomUUID(), p.getOrganizationId(), p.getId(), r == null ? null : r.getId(), rank, reason, visitDay(r), !config.live(),
+				UUID.randomUUID(), p.getOrganizationId(), p.getId(), r == null ? null : r.getId(), rank, reason, visitDay(r), !a.live(), a.own(),
 				who == null ? null : who.userId(), who == null ? "Utessa" : support.actorName(who)) > 0;
 	}
 
@@ -238,12 +245,13 @@ public class EligibilityChecks {
 	/** Runs for the practice, not for a person. A problem here must never disturb what started it. */
 	private void automatic(UUID org, UUID referralId, String reason) {
 		try {
-			if (!config.live() || !insurance.automatic(org, "BEFORE_VISIT".equals(reason)) || !entitlements.forOrganization(org).allows(BillingModule.CRM)
-					|| problem(org) != null) {
+			Account a = accounts.of(org);
+			if (!a.live() || !insurance.automatic(org, "BEFORE_VISIT".equals(reason)) || !entitlements.forOrganization(org).allows(BillingModule.CRM)
+					|| problem(org, a) != null) {
 				return;
 			}
 			TenantContext.callAs(org, () -> tx.execute(s -> {
-				queueOrExplain(org, referralId, reason);
+				queueOrExplain(org, referralId, reason, a);
 				return null;
 			}));
 			start();
@@ -252,7 +260,7 @@ public class EligibilityChecks {
 		}
 	}
 
-	private void queueOrExplain(UUID org, UUID referralId, String reason) {
+	private void queueOrExplain(UUID org, UUID referralId, String reason, Account a) {
 		Referral r = referrals.findByIdAndOrganizationId(referralId, org).orElseThrow();
 		Patient p = support.requirePatient(r.getPatientId());
 		Coverage c = insurance.coverage(p, InsuranceService.PRIMARY, r);
@@ -261,7 +269,7 @@ public class EligibilityChecks {
 		}
 		List<String> missing = insurance.missing(p, c);
 		if (missing.isEmpty()) {
-			queue(null, p, r, InsuranceService.PRIMARY, reason);
+			queue(null, p, r, InsuranceService.PRIMARY, reason, a);
 		} else {
 			jdbc.update("INSERT INTO crm_eligibility_checks (id, organization_id, patient_id, referral_id, coverage_rank, reason, status, outcome, payer_name, "
 					+ "payer_id, member_id, visit_on, error_code, error_text, finished_at, requested_by_name) "
@@ -288,14 +296,12 @@ public class EligibilityChecks {
 
 	@Scheduled(initialDelayString = "20000", fixedDelayString = "${eligibility.interval-ms:30000}")
 	void scheduled() {
-		if (config.on()) {
-			start();
-		}
+		start();
 	}
 
 	@Scheduled(initialDelayString = "120000", fixedDelayString = "${eligibility.visits-interval-ms:3600000}")
 	void scheduledVisits() {
-		if (jobEnabled && config.on()) {
+		if (jobEnabled) {
 			beforeVisits();
 		}
 	}
@@ -309,7 +315,7 @@ public class EligibilityChecks {
 	public void drain() {
 		try {
 			UUID id;
-			while (config.on() && (id = tx.execute(s -> claim())) != null) {
+			while ((id = tx.execute(s -> claim())) != null) {
 				run(id);
 			}
 		} catch (RuntimeException ex) {
@@ -324,18 +330,25 @@ public class EligibilityChecks {
 				+ "ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id", UUID.class).stream().findFirst().orElse(null);
 	}
 
-	private record Job(UUID id, UUID org, UUID patient, UUID referral, String rank, LocalDate visitOn, int attempts) {
+	private record Job(UUID id, UUID org, UUID patient, UUID referral, String rank, LocalDate visitOn, int attempts, boolean test, boolean own) {
 	}
 
 	private void run(UUID id) {
 		Job j = jdbc.queryForObject("SELECT * FROM crm_eligibility_checks WHERE id = ?", (rs, i) -> new Job(id, rs.getObject("organization_id", UUID.class),
 				rs.getObject("patient_id", UUID.class), rs.getObject("referral_id", UUID.class), rs.getString("coverage_rank"),
-				rs.getObject("visit_on", LocalDate.class), rs.getInt("attempts")), id);
+				rs.getObject("visit_on", LocalDate.class), rs.getInt("attempts"), rs.getBoolean("test_mode"),
+				rs.getBoolean("own_account")), id);
 		TenantContext.callAs(j.org(), () -> {
 			Answer a;
 			try {
-				Question q = tx.execute(s -> prepare(j));
-				a = q == null ? Answer.problem("MISSING", "The insurance was changed. Please check again.", false) : client.check(q);
+				Account account = accounts.of(j.org());
+				if (!account.on() || account.live() == j.test() || account.own() != j.own()) {
+					// Never a real patient into a test, a made-up answer into a real check, or a bill to somebody else
+					a = Answer.problem("ACCOUNT", "The connection to Availity was changed. Please check again.", false);
+				} else {
+					Question q = tx.execute(s -> prepare(j));
+					a = q == null ? Answer.problem("MISSING", "The insurance was changed. Please check again.", false) : client.check(account, q);
+				}
 			} catch (RuntimeException ex) {
 				log.warn("Insurance check {} failed: {}", id, ex.getClass().getSimpleName());
 				a = Answer.problem("ERROR", "The check did not work.", true);
@@ -383,7 +396,7 @@ public class EligibilityChecks {
 		String text = a.message() == null ? null : a.again() ? a.message() + " Call the insurer or try later." : a.message();
 		jdbc.update("UPDATE crm_eligibility_checks SET status = 'DONE', outcome = ?, error_code = ?, error_text = ?, summary_enc = ?, finished_at = NOW() WHERE id = ?",
 				a.outcome(), a.code(), text, seal(a.summary()), j.id());
-		if (!config.live()) {
+		if (j.test()) {
 			return; // a made-up answer must not change anything about a patient
 		}
 

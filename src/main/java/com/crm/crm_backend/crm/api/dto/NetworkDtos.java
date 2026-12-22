@@ -75,7 +75,9 @@ public final class NetworkDtos {
 			boolean twoStepOn,
 			/* No paid plan: how many first sends are left this month. Null = no limit. */
 			Integer sendsLeft,
-			Integer sendsPerMonth) {
+			Integer sendsPerMonth,
+			/* Our open referrals at practices that are already checked: they move into those accounts once we are checked too. */
+			int referralsWaiting) {
 	}
 
 	public record DirectoryPractice(UUID id, String name, String legalName, String npi, String specialty, String services, String insurances,
@@ -86,7 +88,9 @@ public final class NetworkDtos {
 	}
 
 	/** A referral sent to this person's email by secure link that is not in the account yet. No patient details; opening it still needs a code. */
-	public record WaitingReferral(UUID id, String practiceName, Instant sentAt, Instant openedAt, String token) {
+	public record WaitingReferral(UUID id, String practiceName, Instant sentAt, Instant openedAt, String token,
+			/* The sending practice is checked in the network. When it is not, the referral can't move in yet. */
+			boolean senderChecked) {
 	}
 
 	public record PossibleDuplicate(UUID id, String name, LocalDate dateOfBirth, String phone) {

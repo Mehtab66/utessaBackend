@@ -35,10 +35,10 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import com.crm.crm_backend.billing.BillingIntegrationTestBase;
 import com.crm.crm_backend.crm.application.AvailityClient;
 import com.crm.crm_backend.crm.application.EligibilityChecks;
+import com.crm.crm_backend.crm.application.EligibilityClient.Account;
 import com.crm.crm_backend.crm.application.EligibilityClient.Answer;
 import com.crm.crm_backend.crm.application.EligibilityClient.Person;
 import com.crm.crm_backend.crm.application.EligibilityClient.Question;
-import com.crm.crm_backend.crm.application.EligibilityConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -75,6 +75,7 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 
 	private static final HttpServer server = start();
 	private static final List<String> asked = new CopyOnWriteArrayList<>();
+	private static final List<String> bearers = new CopyOnWriteArrayList<>();
 	private static final List<String> signIns = new CopyOnWriteArrayList<>();
 	private static volatile String reply;
 	private static volatile int code;
@@ -108,8 +109,8 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 				if (path.equals("/oauth/v1/token")) {
 					signIns.add(body);
 					status = tokenCode;
-					out = "{\"access_token\":\"T" + signIns.size() + "\",\"expires_in\":300}";
-				} else if (path.startsWith("/configurations")) {
+					out = "{\"access_token\":\"" + body.replaceAll(".*client_id=([^&]*).*", "$1") + "\",\"expires_in\":300}";
+				} else if (path.contains("/configurations")) {
 					out = INSURERS;
 				} else if (tokenEnded) {
 					tokenEnded = false;
@@ -121,6 +122,7 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 					x.close();
 					return;
 				} else {
+					bearers.add(x.getRequestHeaders().getFirst("Authorization"));
 					asked.add(x.getRequestMethod() + " " + path + " " + body + " " + x.getRequestHeaders().getFirst("X-Api-Mock-Scenario-ID"));
 					out = waiting > 0 ? WAITING : reply;
 					status = waiting > 0 ? 202 : code;
@@ -145,6 +147,8 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 	@DynamicPropertySource
 	static void urls(DynamicPropertyRegistry r) {
 		r.add("availity.base-url", () -> url(""));
+		r.add("availity.live-base-url", () -> url("/live"));
+		r.add("availity.sandbox-base-url", () -> url("/sandbox"));
 		r.add("availity.token-url", () -> url("/oauth/v1/token"));
 	}
 
@@ -157,6 +161,7 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 	void setUp() {
 		jdbc.update("DELETE FROM crm_eligibility_checks WHERE status <> 'DONE'");
 		asked.clear();
+		bearers.clear();
 		answer(200, ACTIVE);
 		waiting = 0;
 		org = practice(1).getId();
@@ -406,28 +411,120 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 
 	@Test
 	void testModeNeverSendsARealPatient() {
-		AvailityClient test = client("test", "secret");
+		AvailityClient test = client();
+		Account made = account("TEST", "secret");
 		Question real = new Question("AETNA", NPI, null, "Real Clinic", "REAL99", null, new Person("Jane", "Real", LocalDate.of(1975, 5, 5), "F", "TX"), "18", null);
-		assertThat(test.check(real).outcome()).isEqualTo("ACTIVE");
+		assertThat(test.check(made, real).outcome()).isEqualTo("ACTIVE");
 		assertThat(asked.get(0)).doesNotContain("Real").doesNotContain("REAL99").doesNotContain("1975").contains("\"memberIdentifier\":\"MBR1001\"").endsWith(" null");
 		asked.clear();
 		// Each sandbox insurer gets its own made-up member, so ended and not-found answers can be tried too
 		Question ended = new Question("BPHP01", NPI, null, "Real Clinic", "REAL99", null, real.patient(), "18", null);
-		test.check(ended);
+		test.check(made, ended);
 		assertThat(asked.get(0)).contains("\"payerIdentifier\":\"BPHP01\"").contains("\"memberIdentifier\":\"MBR1002\"").contains("\"patientLastName\":\"Johnson\"")
 				.doesNotContain("Real").doesNotContain("REAL99");
-		assertThat(test.payers("sandbox")).extracting(com.crm.crm_backend.crm.application.EligibilityClient.Payer::id).containsExactly("EGCH01", "BPHP01", "SCB001", "NSBP01");
+		assertThat(test.payers(made, "sandbox")).extracting(com.crm.crm_backend.crm.application.EligibilityClient.Payer::id).containsExactly("EGCH01", "BPHP01", "SCB001", "NSBP01");
 		asked.clear();
-		assertThat(client("live", "").check(real).code()).isEqualTo("OFF");
+		assertThat(client().check(account("OFF", ""), real).code()).isEqualTo("OFF");
 		tokenCode = 401;
-		Answer a = client("live", "wrong").check(real);
+		Answer a = client().check(account("LIVE", "wrong"), real);
 		tokenCode = 200;
 		assertThat(a.code()).isEqualTo("KEY");
 		assertThat(asked).isEmpty();
 	}
 
-	private static AvailityClient client(String mode, String secret) {
-		return new AvailityClient(new EligibilityConfig(mode, "id", secret, "auth_extend_m2m", 10), url(""), url("/oauth/v1/token"), 20, 1);
+	private static AvailityClient client() {
+		return new AvailityClient(url("/oauth/v1/token"), 20, 1);
+	}
+
+	private static Account account(String mode, String secret) {
+		return new Account(false, mode, "id", secret, "auth_extend_m2m", url(""), 10);
+	}
+
+	// ── the practice's own Availity account ─────────────────────────────
+
+	private static String keys(String mode, String id, String secret, int limit, boolean agreed) {
+		return "{\"mode\":\"" + mode + "\",\"clientId\":\"" + id + "\",\"clientSecret\":\"" + secret + "\",\"monthlyLimit\":" + limit + ",\"agreed\":" + agreed + "}";
+	}
+
+	@Test
+	void aPracticeUsesAndPaysItsOwnAccount() throws Exception {
+		npi(false, false);
+		Ref r = incoming("Own", "W20");
+		insure(r, "PRIMARY", "Aetna", "AETNA", "W20");
+		check(r);
+		assertThat(bearers).containsOnly("Bearer local-id");
+		assertThat(posts().get(0)).startsWith("POST /api/v1/");
+
+		refused(400, put(I + "/account"), keys("LIVE", "own-id-7788", "own-secret", 2, false)); // agreement and BAA not confirmed
+		String saved = ok(put(I + "/account"), keys("LIVE", "own-id-7788", "own-secret", 2, true)).toString();
+		assertThat(saved).doesNotContain("own-secret").doesNotContain("own-id-7788").contains("\"clientIdEnd\":\"7788\"");
+		assertThat(jdbc.queryForMap("SELECT * FROM crm_availity_accounts WHERE organization_id = ?", org).toString()).doesNotContain("own-secret").doesNotContain("own-id-7788");
+		JsonNode s = ok(get(I + "/settings"), null);
+		assertThat(s.path("usedThisMonth").asInt()).isZero(); // the earlier check was Utessa's
+		assertThat(s.path("monthlyLimit").asInt()).isEqualTo(2);
+
+		asked.clear();
+		bearers.clear();
+		check(r);
+		assertThat(bearers).containsOnly("Bearer own-id-7788");
+		assertThat(posts().get(0)).startsWith("POST /live/api/v1/coverages").contains("W20");
+		check(r);
+		refused(409, post(checksOf(r)), "{\"rank\":\"PRIMARY\"}"); // its own limit
+		ok(put(I + "/account"), "{\"mode\":\"LIVE\",\"monthlyLimit\":3}"); // a new limit keeps the keys
+		check(r);
+
+		// Another practice still uses Utessa's
+		bearers.clear();
+		org = practice(1).getId();
+		owner = memberSession(org, "OWNER");
+		npi(false, false);
+		Ref other = incoming("Oth", "W21");
+		insure(other, "PRIMARY", "Aetna", "AETNA", "W21");
+		check(other);
+		assertThat(bearers).containsOnly("Bearer local-id");
+	}
+
+	@Test
+	void changingTheAccountNeverMovesAWaitingCheck() throws Exception {
+		npi(false, false);
+		Ref r = incoming("Mov", "W22");
+		insure(r, "PRIMARY", "Aetna", "AETNA", "W22");
+		ok(put(I + "/account"), keys("LIVE", "mine", "s", 50, true));
+		ok(post(checksOf(r)), "{\"rank\":\"PRIMARY\"}");
+		ok(delete(I + "/account"), null);
+		checks.drain();
+		assertThat(asked).isEmpty(); // Utessa does not pay for it
+		assertThat(info(r).at("/checks/0/errorText").asText()).contains("connection to Availity was changed");
+
+		// A real check waiting when the practice goes to test mode, then a test check
+		ok(put(I + "/account"), keys("TEST", "sand", "s", 50, false));
+		ok(post(checksOf(r)), "{\"rank\":\"PRIMARY\"}");
+		checks.drain();
+		assertThat(posts()).hasSize(1);
+		assertThat(posts().get(0)).startsWith("POST /sandbox/").contains("MBR1001").doesNotContain("W22");
+		assertThat(jdbc.queryForObject("SELECT insurance_verified FROM crm_patients WHERE id = ?", Boolean.class, r.patient())).isFalse();
+		refused(400, put(I + "/account"), "{\"mode\":\"LIVE\",\"monthlyLimit\":5,\"agreed\":true}"); // real checks need their own keys
+	}
+
+	@Test
+	void wrongKeysAreNotSavedAndOnlyAdminsConnect() throws Exception {
+		tokenCode = 401;
+		refused(400, put(I + "/account"), keys("TEST", "bad", "bad", 5, false));
+		tokenCode = 503;
+		refused(502, put(I + "/account"), keys("TEST", "bad", "bad", 5, false));
+		tokenCode = 200;
+		assertThat(ok(get(I + "/settings"), null).at("/account/connected").asBoolean()).isFalse();
+		refused(400, put(I + "/account"), keys("TEST", "id", "", 5, false));
+		refused(400, put(I + "/account"), keys("TEST", "id", "s", 0, false));
+		// Saved keys that can't be read any more stop the checks; they don't fall back to Utessa's account
+		ok(put(I + "/account"), keys("TEST", "id", "s", 5, false));
+		jdbc.update("UPDATE crm_availity_accounts SET client_secret_enc = 'x' WHERE organization_id = ?", org);
+		JsonNode s = ok(get(I + "/settings"), null);
+		assertThat(s.path("mode").asText()).isEqualTo("OFF");
+		assertThat(s.at("/account/problem").asText()).contains("enter them again");
+		owner = memberSession(org, "BILLING");
+		assertThat(call(put(I + "/account"), keys("TEST", "id", "s", 5, false)).getStatus()).isEqualTo(403);
+		assertThat(call(delete(I + "/account"), null).getStatus()).isEqualTo(403);
 	}
 
 	// ── authorization ───────────────────────────────────────────────────

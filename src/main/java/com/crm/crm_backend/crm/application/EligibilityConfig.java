@@ -6,7 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Utessa's Availity account from the environment (.env). Three modes:
+ * Utessa's own Availity account from the environment (.env), for practices that did not connect theirs ({@link AvailityAccounts}). Three modes:
  * off; test (Availity's free demo: made-up details go out and a made-up answer comes back, nothing about a real patient);
  * live (the owner of Utessa turned it on after signing the contract and the BAA with Availity).
  */

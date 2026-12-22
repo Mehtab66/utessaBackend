@@ -292,6 +292,59 @@ class ReferralFlowIntegrationTest extends BillingIntegrationTestBase {
 		verify(tokens, never()).fax(any(), any(), any());
 	}
 
+	UUID patientWith(String insurance) throws Exception {
+		return id(ok(post("/api/v1/crm/patients"), "{\"firstName\":\"Ines\",\"lastName\":\"Cole\",\"phone\":\"512557%04d\"%s}"
+				.formatted((int) (Math.random() * 10000), insurance)));
+	}
+
+	JsonNode refer(UUID patient, String direction, String insurance) throws Exception {
+		return ok(post("/api/v1/crm/referrals"), """
+				{"patientId":"%s","direction":"%s","referralPartnerId":"%s","serviceRequested":"Cardiology consult","reason":"Chest pain"%s}
+				""".formatted(patient, direction, partner, insurance));
+	}
+
+	void onFile(UUID patient, String payer, String member) throws Exception {
+		JsonNode p = ok(get("/api/v1/crm/patients/" + patient), null);
+		assertThat(p.path("insurancePayer").asText(null)).isEqualTo(payer);
+		assertThat(p.path("insuranceMemberId").asText(null)).isEqualTo(member);
+	}
+
+	@Test
+	void typedInsuranceFillsOnlyAnEmptyPatientRecord() throws Exception {
+		String aetna = ",\"insurancePayer\":\"Aetna\",\"memberId\":\"W1\"";
+		UUID empty = patientWith("");
+		refer(empty, "INBOUND", aetna);
+		onFile(empty, null, null);
+		refer(empty, "OUTBOUND", aetna);
+		onFile(empty, "Aetna", "W1");
+		refer(empty, "OUTBOUND", ",\"insurancePayer\":\"Cigna\",\"memberId\":\"C9\"");
+		onFile(empty, "Aetna", "W1");
+
+		UUID noMember = patientWith(",\"insurancePayer\":\"Aetna\"");
+		refer(noMember, "OUTBOUND", ",\"insurancePayer\":\"Cigna\",\"memberId\":\"C9\"");
+		onFile(noMember, "Aetna", null);
+		refer(noMember, "OUTBOUND", aetna);
+		onFile(noMember, "Aetna", "W1");
+
+		UUID selfPay = patientWith(",\"coverageType\":\"SELF_PAY\"");
+		refer(selfPay, "OUTBOUND", aetna);
+		onFile(selfPay, null, null);
+
+		UUID later = patientWith("");
+		UUID draft = id(refer(later, "OUTBOUND", ""));
+		ok(put(url(draft, "")), """
+				{"patientId":"%s","direction":"OUTBOUND","referralPartnerId":"%s","serviceRequested":"Cardiology consult","reason":"Chest pain"%s}
+				""".formatted(later, partner, aetna));
+		onFile(later, "Aetna", "W1");
+	}
+
+	@Test
+	void memberIdOnFileIsOnlyUsedWithItsOwnInsurance() throws Exception {
+		UUID patient = patientWith(",\"insurancePayer\":\"Aetna\",\"insuranceMemberId\":\"W1\"");
+		assertThat(refer(patient, "OUTBOUND", "").path("memberId").asText()).isEqualTo("W1");
+		assertThat(refer(patient, "OUTBOUND", ",\"insurancePayer\":\"Cigna\"").path("memberId").isNull()).isTrue();
+	}
+
 	@Test
 	void declinedReferralGoesToAnotherOfficeWithItsDocuments() throws Exception {
 		UUID id = id(outgoing(",\"priority\":\"URGENT\",\"memberId\":\"M-77\""));

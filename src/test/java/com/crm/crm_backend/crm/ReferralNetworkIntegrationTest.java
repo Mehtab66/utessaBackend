@@ -496,6 +496,7 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(waiting).hasSize(1);
 		assertThat(waiting.get(0).path("token").asText()).isEqualTo(token);
 		assertThat(waiting.get(0).path("practiceName").asText()).isNotBlank();
+		assertThat(waiting.get(0).path("senderChecked").asBoolean()).isTrue();
 		assertThat(waiting.toString()).doesNotContain("Eva").doesNotContain("Stone");
 		assertThat(ok(memberSession(c.org(), "ADMIN"), get(NET + "/waiting"), null)).isEmpty();
 		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).isEmpty();
@@ -527,6 +528,33 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		JsonNode r = step(a, next, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}");
 		assertThat(r.path("sentHow").asText()).isEqualTo("UTESSA");
 		assertThat(detail(c, other(next)).path("referral").path("patientName").asText()).isEqualTo("Ben Wood");
+	}
+
+	@Test
+	void waitingReferralSaysTheSenderIsMissingAndMovesInWhenTheSenderJoins() throws Exception {
+		UUID receiver = jwtService.parse(b.owner().getValue()).userId();
+		jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", receiver);
+		String email = jdbc.queryForObject("SELECT email FROM users WHERE id = ?", String.class, receiver);
+		Office late = office("Late Clinic");
+		UUID partner = UUID.fromString(ok(late.owner(), post("/api/v1/crm/referral-partners"), "{\"name\":\"Heart\"}").path("id").asText());
+		UUID mine = draft(late, partner, "Ivy", "Moss", "1990-01-02");
+		step(late, mine, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}");
+
+		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt()).isEqualTo(1);
+		assertThat(ok(a.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt(-1)).isZero();
+		UUID outside = draft(late, partner, "Max", "Hill", "1980-03-04");
+		step(late, outside, "send-link", "{\"email\":\"nobody@else.example\",\"numberChecked\":true}");
+		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt()).isEqualTo(1); // that office is not in the network
+
+		JsonNode waiting = ok(b.owner(), get(NET + "/waiting"), null);
+		assertThat(waiting).hasSize(1);
+		assertThat(waiting.get(0).path("senderChecked").asBoolean(true)).isFalse();
+		join(late);
+		assertThat(ok(b.owner(), get(NET + "/waiting"), null).get(0).path("senderChecked").asBoolean(true)).isFalse();
+		approve(late);
+		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).isEmpty();
+		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt(-1)).isZero();
+		assertThat(detail(b, other(mine)).path("referral").path("patientName").asText()).isEqualTo("Ivy Moss");
 	}
 
 	@Test

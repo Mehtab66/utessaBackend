@@ -39,14 +39,14 @@ public class InsuranceService {
 	private final CrmSupport support;
 	private final PatientRepository patients;
 	private final ReferralRepository referrals;
-	private final EligibilityConfig config;
+	private final AvailityAccounts accounts;
 
-	public InsuranceService(JdbcTemplate jdbc, CrmSupport support, PatientRepository patients, ReferralRepository referrals, EligibilityConfig config) {
+	public InsuranceService(JdbcTemplate jdbc, CrmSupport support, PatientRepository patients, ReferralRepository referrals, AvailityAccounts accounts) {
 		this.jdbc = jdbc;
 		this.support = support;
 		this.patients = patients;
 		this.referrals = referrals;
-		this.config = config;
+		this.accounts = accounts;
 	}
 
 	/** Whoever works with patients or referrals works with their insurance. */
@@ -106,7 +106,7 @@ public class InsuranceService {
 			m.add("insurance company");
 			return m;
 		}
-		if (!config.live()) {
+		if (!accounts.of(p.getOrganizationId()).live()) {
 			return m; // the demo sends made-up details
 		}
 		if (c.payerId() == null) {
@@ -235,10 +235,10 @@ public class InsuranceService {
 				Boolean.class, org).contains(true);
 	}
 
-	/** Real checks sent this month. Test checks are free and don't count. */
-	int used(UUID org) {
+	/** Real checks sent this month through the practice's own account, or through Utessa's. Test checks are free and don't count. */
+	int used(UUID org, boolean own) {
 		Integer n = jdbc.queryForObject("SELECT COALESCE(SUM(attempts), 0) FROM crm_eligibility_checks WHERE organization_id = ? AND NOT test_mode "
-				+ "AND created_at >= date_trunc('month', NOW())", Integer.class, org);
+				+ "AND own_account = ? AND created_at >= date_trunc('month', NOW())", Integer.class, org, own);
 		return n == null ? 0 : n;
 	}
 
@@ -246,9 +246,10 @@ public class InsuranceService {
 	public Settings settings(UserPrincipal who) {
 		requireAccess(who);
 		UUID org = support.orgId();
+		EligibilityClient.Account a = accounts.of(org);
 		return jdbc.query("SELECT s.* FROM (SELECT 1) one LEFT JOIN crm_eligibility_settings s ON s.organization_id = ?",
-				(rs, i) -> new Settings(config.mode(), npi(org), rs.getString("tax_id"), rs.getBoolean("on_accept"), rs.getBoolean("before_visit"), used(org), config.monthlyLimit(),
-						rs.getTimestamp("updated_at") == null ? null : rs.getTimestamp("updated_at").toInstant(), rs.getString("updated_by_name")),
+				(rs, i) -> new Settings(a.mode(), npi(org), rs.getString("tax_id"), rs.getBoolean("on_accept"), rs.getBoolean("before_visit"), used(org, a.own()), a.monthlyLimit(),
+						rs.getTimestamp("updated_at") == null ? null : rs.getTimestamp("updated_at").toInstant(), rs.getString("updated_by_name"), accounts.info(org)),
 				org).get(0);
 	}
 

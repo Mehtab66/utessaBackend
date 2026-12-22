@@ -34,8 +34,33 @@ public interface EligibilityClient {
 	record Payer(String id, String name) {
 	}
 
-	/** Never throws for a refused or failed check: the answer says what went wrong. */
-	Answer check(Question q);
+	/** The clearinghouse account a check goes through. own: the practice's, not Utessa's. mode: OFF, TEST or LIVE. */
+	record Account(boolean own, String mode, String clientId, String clientSecret, String scope, String base, int monthlyLimit) {
 
-	List<Payer> payers(String query);
+		boolean on() {
+			return !"OFF".equals(mode);
+		}
+
+		boolean live() {
+			return "LIVE".equals(mode);
+		}
+
+		/** Without the keys, so they can't end up in a log. */
+		@Override
+		public String toString() {
+			return "Account[own=" + own + ", mode=" + mode + "]";
+		}
+	}
+
+	enum SignIn {
+		OK, REFUSED, BLOCKED, NO_ANSWER
+	}
+
+	/** Tries the account's keys. Asks no insurer. */
+	SignIn signIn(Account account);
+
+	/** Never throws for a refused or failed check: the answer says what went wrong. */
+	Answer check(Account account, Question q);
+
+	List<Payer> payers(Account account, String query);
 }

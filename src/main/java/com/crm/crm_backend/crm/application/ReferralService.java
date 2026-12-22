@@ -228,7 +228,9 @@ public class ReferralService {
 		if (referral.getInsurancePayer() == null) {
 			referral.setInsurancePayer(patient.getInsurancePayer());
 		}
-		if (referral.getMemberId() == null) {
+		// The record's member ID only belongs to the record's own insurance
+		if (referral.getMemberId() == null && referral.getInsurancePayer() != null
+				&& referral.getInsurancePayer().equalsIgnoreCase(CrmSupport.clean(patient.getInsurancePayer()))) {
 			referral.setMemberId(patient.getInsuranceMemberId());
 		}
 		if (fax != null) {
@@ -248,6 +250,7 @@ public class ReferralService {
 		}
 		Referral saved = repository.saveAndFlush(referral);
 		recordEvent(principal, null, saved, null, "STAFF");
+		fillPatientInsurance(principal, saved, patient);
 		if (fax != null && fax.isWebForm() && !outbound) {
 			links.formBecameReferral(support.orgId(), fax.getId(), saved.getId());
 		}
@@ -287,6 +290,7 @@ public class ReferralService {
 		if (request.referralPartnerId() != null) {
 			support.requirePartner(request.referralPartnerId());
 		}
+		boolean samePatient = true;
 		boolean shared = shares.of(support.orgId(), id) != null;
 		if (shared && !Objects.equals(request.referralPartnerId(), referral.getReferralPartnerId())) {
 			throw ApiException.badRequest("This referral is shared with the other practice in Utessa, so the office can't be changed.");
@@ -297,6 +301,7 @@ public class ReferralService {
 			}
 			support.requirePatient(request.patientId());
 			referral.setPatientId(request.patientId());
+			samePatient = false;
 			// The other office must not see a different patient through a link it already has
 			links.revoke(support.orgId(), id);
 		}
@@ -311,6 +316,9 @@ public class ReferralService {
 			links.revoke(support.orgId(), id);
 		}
 		support.log(principal, ActivityType.SYSTEM, referral.getPatientId(), null, referral.getId(), "Referral details changed", null);
+		if (samePatient) { // otherwise the insurance may still be the earlier patient's
+			fillPatientInsurance(principal, referral, support.requirePatient(referral.getPatientId()));
+		}
 		return toResponse(saveDetails(principal, referral, before));
 	}
 
@@ -457,6 +465,31 @@ public class ReferralService {
 	}
 
 	// ── internals ───────────────────────────────────────────────────────
+
+	/**
+	 * Insurance typed on an outgoing referral also goes to the patient record, but only into what is empty there.
+	 * Incoming referrals keep it on the referral until someone confirms it on the insurance card.
+	 */
+	private void fillPatientInsurance(UserPrincipal principal, Referral r, Patient p) {
+		String payer = CrmSupport.clean(r.getInsurancePayer());
+		String member = CrmSupport.clean(r.getMemberId());
+		String ownPayer = CrmSupport.clean(p.getInsurancePayer());
+		String ownMember = CrmSupport.clean(p.getInsuranceMemberId());
+		if (!r.isOutbound() || payer == null || "SELF_PAY".equals(p.getCoverageType())
+				|| (ownPayer != null && !ownPayer.equalsIgnoreCase(payer)) || (ownMember != null && !ownMember.equalsIgnoreCase(member))
+				|| (ownPayer != null && (ownMember != null || member == null))) {
+			return;
+		}
+		if (ownPayer == null) {
+			p.setInsurancePayer(payer);
+		}
+		if (ownMember == null) {
+			p.setInsuranceMemberId(member);
+		}
+		p.setInsuranceVerified(false);
+		patientRepository.save(p);
+		support.log(principal, ActivityType.SYSTEM, p.getId(), null, r.getId(), "Insurance added from the referral", payer);
+	}
 
 	private Patient resolvePatient(UserPrincipal principal, ReferralRequest request, ReferralPartner partner) {
 		if (request.patientId() != null) {

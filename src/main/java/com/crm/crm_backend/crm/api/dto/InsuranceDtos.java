@@ -7,6 +7,8 @@ import java.util.UUID;
 
 import com.crm.crm_backend.crm.application.EligibilityClient.Summary;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -51,7 +53,30 @@ public final class InsuranceDtos {
 	}
 
 	public record Settings(String mode, String npi, String taxId, boolean onAccept, boolean beforeVisit, int usedThisMonth, int monthlyLimit, Instant updatedAt,
-			String updatedByName) {
+			String updatedByName, AccountInfo account) {
+	}
+
+	/**
+	 * The practice's own Availity account. The keys are never sent back, only the end of the client ID.
+	 * liveOpen: this server can send real checks through practices' accounts. utessaAccount: without an own account, Utessa's is used.
+	 */
+	public record AccountInfo(boolean connected, String mode, String clientIdEnd, int monthlyLimit, Instant connectedAt, String connectedByName, String problem,
+			boolean liveOpen, boolean utessaAccount) {
+	}
+
+	/** Both keys empty: keep the saved ones. agreed: the practice has its agreement and BAA with Availity (needed for LIVE). */
+	public record AccountBody(
+			@NotBlank(message = "Choose test or real checks.") @Pattern(regexp = "TEST|LIVE", message = "Choose test or real checks.") String mode,
+			@Size(max = 500) String clientId,
+			@Size(max = 1000) String clientSecret,
+			@Min(value = 1, message = "The monthly limit must be at least 1.") @Max(value = 100000, message = "The monthly limit can be 100,000 at most.") int monthlyLimit,
+			boolean agreed
+	) {
+		/** Without the keys, so they can't end up in a log. */
+		@Override
+		public String toString() {
+			return "AccountBody[mode=" + mode + "]";
+		}
 	}
 
 	public record SettingsBody(@Size(max = 10) String npi, @Size(max = 12) String taxId, boolean onAccept, boolean beforeVisit) {
