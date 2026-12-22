@@ -1,6 +1,8 @@
 package com.crm.crm_backend.crm.application;
 
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.AccountBody;
+import com.crm.crm_backend.crm.api.dto.OutsideDtos.WaitingOpened;
+import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.identity.api.dto.AuthResponse;
 import java.io.IOException;
 import java.time.Duration;
@@ -129,14 +131,39 @@ public class OutsideReferralService {
 		if (result instanceof ApiException ex) {
 			throw ex;
 		}
-		String session = (String) result;
+		return opened((String) result, "with the secure link");
+	}
+
+	/** The owner of the office opens it inside Utessa. The sign-in already proved the email, so no code is asked. */
+	public WaitingOpened openInside(UserPrincipal principal, UUID linkId) {
+		support.require(principal, "referrals");
+		if (!"OWNER".equals(principal.role())) {
+			throw ApiException.forbidden("Only the practice owner can open this referral. It was sent to the owner's email.");
+		}
+		UUID org = support.orgId();
+		String person = CrmSupport.truncate(support.actorName(principal), 100);
+		record Start(String session, UUID movedTo) {
+		}
+		Start start = tx.execute(s -> {
+			ReferralLinks.OwnLink own = links.ownLink(linkId, principal.userId(), org);
+			return own.link() == null ? new Start(null, own.movedTo()) : new Start(links.openSignedIn(own.link(), person), null);
+		});
+		if (start.session() == null) {
+			return new WaitingOpened(null, null, start.movedTo());
+		}
+		// The work runs as the sending practice; callAs puts our own practice back afterwards
+		Opened opened = TenantContext.callAs(org, () -> opened(start.session(), "in its Utessa account"));
+		return new WaitingOpened(opened.session(), opened.view(), null);
+	}
+
+	private Opened opened(String session, String how) {
 		boolean joined = joined(tx.execute(s -> links.session(session)).link());
 		OutsideView view = inside(session, (o, r) -> {
 			if (r != null) {
 				flow.openedByOffice(r, o.actor(), joined);
 			}
 			return view(o, r);
-		}, "VIEW", joined ? "Opened the referral with the secure link" : "Opened the secure link. No patient details shown: no Utessa account yet");
+		}, "VIEW", joined ? "Opened the referral " + how : "Opened the secure link. No patient details shown: no Utessa account yet");
 		return new Opened(session, view);
 	}
 
@@ -254,7 +281,7 @@ public class OutsideReferralService {
 		inside(session, (o, r) -> {
 			referrals.logAs(null, o.actor(), ActivityType.SYSTEM, referral(o, r, true), "The office made its Utessa account", null);
 			return null;
-		}, "VIEW", "Made a Utessa account and opened the referral with the secure link");
+		}, "VIEW", "Made a Utessa account from the secure link");
 		return made;
 	}
 
@@ -326,7 +353,7 @@ public class OutsideReferralService {
 				r.getStatus() == ReferralStatus.NEEDS_INFO ? r.getNeedsInfo() : null, r.getStatus() == ReferralStatus.DECLINED ? r.getDeclineReason() : null,
 				documents.forOffice(org, r.getId(), o.link().id(), receiver),
 				messages.list(org, r.getId()).stream().map(m -> new OutsideMessage(m.fromOffice(), m.author(), m.body(), m.createdAt())).toList(),
-				receiver ? accounts.offer(o.link().email()) : null);
+				receiver ? accounts.offer(o.link()) : null);
 	}
 
 	/** Enough to know what waits: no patient, reason, documents or messages. */
@@ -335,7 +362,7 @@ public class OutsideReferralService {
 		return new OutsideView(o.link().audience(), practice.name(), practice.phone(), practice.fax(), o.link().officeName(), o.person(),
 				ReferralPdf.reference(r), status, words(status, r, practice.name()), r.isOpen(), false, r.getPriority() == Priority.URGENT,
 				r.getReceivedOn(), null, null, null, null, null, null, r.getServiceRequested(), null, null, null, null, null, null, null, null, null,
-				List.of(), List.of(), accounts.offer(o.link().email()));
+				List.of(), List.of(), accounts.offer(o.link()));
 	}
 
 	/** A web form nobody at the practice has turned into a referral yet. */

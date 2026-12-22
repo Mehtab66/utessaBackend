@@ -69,6 +69,8 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 	@MockitoBean
 	NpiRegistryClient registry;
 	@Autowired
+	com.crm.crm_backend.crm.application.ReferralNetwork network;
+	@Autowired
 	MockMvc mvc;
 	@Autowired
 	ObjectMapper json;
@@ -483,7 +485,7 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(status(a, mine)).isEqualTo("DELIVERED");
 		assertThat(detail(a, mine).path("link").path("needsAccount").asBoolean()).isTrue();
 
-		String body = "{\"practiceName\":\"Skin Care PLLC\",\"fullName\":\"Sam Lee\",\"password\":\"Long-enough-1\",\"termsAccepted\":true}";
+		String body = "{\"practiceName\":\"Skin Care PLLC\",\"fullName\":\"Sam Lee\",\"password\":\"Long-enough-1\",\"phone\":\"212 555 0123\",\"teamSizeBand\":18,\"termsAccepted\":true}";
 		refused(401, null, post(PUB + "/shared/account"), body);
 		refused(400, session, post(PUB + "/shared/account"), body.replace("true", "false"));
 		MockHttpServletResponse made = call(session, post(PUB + "/shared/account"), body);
@@ -493,7 +495,24 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		Cookie owner = made.getCookie(SessionCookieService.COOKIE_NAME);
 		refused(409, session, post(PUB + "/shared/account"), body);
 
-		// Right after it, the same page shows the referral and takes the answer. Nobody waits for the practice check.
+		// Right after it, the referral opens inside Utessa without another code and takes the answer. Nobody waits for the practice check.
+		String linkId = view.path("account").path("linkId").asText();
+		String inside = NET + "/waiting/" + linkId + "/open";
+		assertThat(jdbc.queryForObject("SELECT o.team_size_band FROM organizations o JOIN memberships m ON m.organization_id = o.id "
+				+ "JOIN users u ON u.id = m.user_id WHERE u.email = ? AND u.phone IS NOT NULL", Integer.class, email)).isEqualTo(18);
+		refused(403, null, post(inside), null);
+		refused(404, b.owner(), post(inside), null); // another practice
+		refused(404, a.owner(), post(inside), null); // not even the sender
+		UUID newOrg = UUID.fromString(ok(owner, get("/api/v1/auth/me"), null).path("organizationId").asText());
+		refused(403, memberSession(newOrg, "ADMIN"), post(inside), null);
+		jdbc.update("UPDATE users SET email_verified = FALSE WHERE email = ?", email);
+		refused(404, owner, post(inside), null); // the email must be proven
+		jdbc.update("UPDATE users SET email_verified = TRUE WHERE email = ?", email);
+		JsonNode opened = ok(owner, post(inside), null);
+		session = opened.path("session").asText();
+		assertThat(opened.path("view").path("patientName").asText()).isEqualTo("Eva Stone");
+		assertThat(opened.path("referralId").isNull()).isTrue();
+		assertThat(detail(a, mine).path("link").path("lastOpenedBy").asText()).isEqualTo("Sam Lee");
 		JsonNode full = json.readTree(call(session, get(PUB + "/shared"), null).getContentAsString());
 		assertThat(full.path("patientName").asText()).isEqualTo("Eva Stone");
 		assertThat(full.path("messages").get(0).path("body").asText()).isEqualTo("Hello");
@@ -519,7 +538,6 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(waiting).hasSize(1);
 		assertThat(waiting.get(0).path("token").asText()).isEqualTo(token);
 		assertThat(waiting.get(0).path("practiceName").asText()).isNotBlank();
-		assertThat(waiting.get(0).path("senderChecked").asBoolean()).isTrue();
 		assertThat(waiting.toString()).doesNotContain("Eva").doesNotContain("Stone");
 		assertThat(ok(memberSession(c.org(), "ADMIN"), get(NET + "/waiting"), null)).isEmpty();
 		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).isEmpty();
@@ -527,7 +545,10 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		join(c);
 		approve(c);
 
-		// The referral is now in the new account, with its status, files and messages
+		// The referral is now in the new account, with its status, files and messages. An old address leads to it.
+		JsonNode moved = ok(owner, post(inside), null);
+		assertThat(moved.path("referralId").asText()).isEqualTo(other(mine).toString());
+		assertThat(moved.path("session").isNull()).isTrue();
 		assertThat(ok(owner, get(NET + "/waiting"), null)).isEmpty();
 		UUID theirs = other(mine);
 		JsonNode d = detail(c, theirs);
@@ -554,31 +575,55 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 	}
 
 	@Test
-	void waitingReferralSaysTheSenderIsMissingAndMovesInWhenTheSenderJoins() throws Exception {
+	void joiningCountsForTheReceiverOnlyAndTheSenderNeedsNoCheck() throws Exception {
 		UUID receiver = jwtService.parse(b.owner().getValue()).userId();
-		jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", receiver);
 		String email = jdbc.queryForObject("SELECT email FROM users WHERE id = ?", String.class, receiver);
-		Office late = office("Late Clinic");
+		jdbc.update("UPDATE users SET email_verified = FALSE WHERE id = ?", receiver);
+		Office late = office("Late Clinic"); // never joins
 		UUID partner = UUID.fromString(ok(late.owner(), post("/api/v1/crm/referral-partners"), "{\"name\":\"Heart\"}").path("id").asText());
-		UUID mine = draft(late, partner, "Ivy", "Moss", "1990-01-02");
-		step(late, mine, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}");
+		UUID old = draft(late, partner, "Ivy", "Moss", "1990-01-02");
+		assertThat(step(late, old, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}").path("sentHow").asText()).isEqualTo("LINK");
+		jdbc.update("UPDATE users SET email_verified = TRUE WHERE id = ?", receiver);
 
-		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt()).isEqualTo(1);
-		assertThat(ok(a.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt(-1)).isZero();
-		UUID outside = draft(late, partner, "Max", "Hill", "1980-03-04");
-		step(late, outside, "send-link", "{\"email\":\"nobody@else.example\",\"numberChecked\":true}");
-		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt()).isEqualTo(1); // that office is not in the network
-
-		JsonNode waiting = ok(b.owner(), get(NET + "/waiting"), null);
-		assertThat(waiting).hasSize(1);
-		assertThat(waiting.get(0).path("senderChecked").asBoolean(true)).isFalse();
-		join(late);
-		assertThat(ok(b.owner(), get(NET + "/waiting"), null).get(0).path("senderChecked").asBoolean(true)).isFalse();
-		approve(late);
+		// Left over from before: it moves in when the server starts, and twice changes nothing
+		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).hasSize(1);
+		network.moveInLeftovers();
+		network.moveInLeftovers();
 		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).isEmpty();
-		assertThat(ok(late.owner(), get(NET + "/me"), null).path("referralsWaiting").asInt(-1)).isZero();
-		assertThat(detail(b, other(mine)).path("referral").path("patientName").asText()).isEqualTo("Ivy Moss");
+		assertThat(detail(b, other(old)).path("referral").path("patientName").asText()).isEqualTo("Ivy Moss");
+
+		// A new one goes straight into the receiver's Incoming list
+		UUID mine = draft(late, partner, "Max", "Hill", "1980-03-04");
+		assertThat(step(late, mine, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}").path("sentHow").asText()).isEqualTo("UTESSA");
+		UUID theirs = other(mine);
+		JsonNode n = detail(b, theirs).path("network");
+		assertThat(n.path("officeName").asText()).isEqualTo(jdbc.queryForObject("SELECT name FROM organizations WHERE id = ?", String.class, late.org()));
+		assertThat(n.path("officeChecked").asBoolean(true)).isFalse();
+		assertThat(n.path("canMessage").asBoolean()).isTrue();
+		// Questions, answers and messages work both ways
+		step(b, theirs, "ask-info", "{\"info\":\"ECG\"}");
+		assertThat(status(late, mine)).isEqualTo("NEEDS_INFO");
+		step(late, mine, "send-utessa", "{\"note\":\"Here it is\"}");
+		assertThat(status(b, theirs)).isEqualTo("IN_REVIEW");
+		ok(b.owner(), post(R + "/" + theirs + "/messages"), "{\"text\":\"Thanks\"}");
+		step(b, theirs, "accept", "{}");
+		assertThat(status(late, mine)).isEqualTo("ACCEPTED");
+
+		// Choosing practices from the network is still for those who joined
+		UUID known = UUID.fromString(ok(late.owner(), post("/api/v1/crm/referral-partners"), "{\"name\":\"Heart 2\",\"npi\":\"" + b.npi() + "\"}").path("id").asText());
+		UUID direct = draft(late, known, "Amy", "West", "1970-05-06");
+		assertThat(detail(late, direct).path("network").path("canSend").asBoolean(true)).isFalse();
+		refused(409, late.owner(), post(R + "/" + direct + "/steps/send-utessa"), "{}");
+
+		// A sender Utessa refused gets no way in
+		join(late);
+		ok(staff, post(CHECKS + "/" + late.org() + "/reject"), "{\"reason\":\"Not a practice\"}");
+		assertThat(step(late, direct, "send-link", "{\"email\":\"" + email + "\",\"numberChecked\":true}").path("sentHow").asText()).isEqualTo("LINK");
+		network.moveInLeftovers();
+		assertThat(ok(b.owner(), get(NET + "/waiting"), null)).hasSize(1);
+		refused(409, b.owner(), post(R + "/" + theirs + "/messages"), "{\"text\":\"x\"}");
 	}
+
 
 	@Test
 	void freeAccountSendsAFewReferralsAMonthAndReceivesWithoutALimit() throws Exception {

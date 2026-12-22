@@ -3,7 +3,9 @@ package com.crm.crm_backend.crm.api;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,7 +26,9 @@ import com.crm.crm_backend.crm.api.dto.NetworkDtos.PracticeCheck;
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.ReasonBody;
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.RegistryPractice;
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.WaitingReferral;
+import com.crm.crm_backend.crm.api.dto.OutsideDtos.WaitingOpened;
 import com.crm.crm_backend.crm.application.NetworkPractices;
+import com.crm.crm_backend.crm.application.OutsideReferralService;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 import jakarta.validation.Valid;
@@ -37,9 +41,11 @@ public class NetworkController {
 	private static final String PLATFORM = "/api/v1/platform/practice-checks";
 
 	private final NetworkPractices practices;
+	private final OutsideReferralService outside;
 
-	public NetworkController(NetworkPractices practices) {
+	public NetworkController(NetworkPractices practices, OutsideReferralService outside) {
 		this.practices = practices;
+		this.outside = outside;
 	}
 
 	@GetMapping(CRM + "/me")
@@ -50,6 +56,12 @@ public class NetworkController {
 	@GetMapping(CRM + "/waiting")
 	public List<WaitingReferral> waiting(@AuthenticationPrincipal UserPrincipal principal) {
 		return practices.waiting(principal);
+	}
+
+	/** Starts a short session for one waiting referral. The page then uses the same calls as the secure link. */
+	@PostMapping(CRM + "/waiting/{id}/open")
+	public ResponseEntity<WaitingOpened> openWaiting(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(outside.openInside(principal, id));
 	}
 
 	@PostMapping(CRM + "/lookup")

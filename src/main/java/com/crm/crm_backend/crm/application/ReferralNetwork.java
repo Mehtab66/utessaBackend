@@ -11,10 +11,13 @@ import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.NetworkInfo;
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.PossibleDuplicate;
@@ -74,10 +77,13 @@ public class ReferralNetwork {
 	private final CrmSupport support;
 	private final AccessLog access;
 	private final JdbcTemplate jdbc;
+	private final TransactionTemplate tx;
 
 	public ReferralNetwork(ReferralShares shares, NetworkPractices practices, ReferralService referrals, ReferralRepository repository,
 			ReferralPartnerRepository partners, PatientRepository patientRepository, PatientService patients, ReferralDocuments documents,
-			ReferralMessages messages, ReferralLinks links, TaskService tasks, CrmSupport support, AccessLog access, JdbcTemplate jdbc) {
+			ReferralMessages messages, ReferralLinks links, TaskService tasks, CrmSupport support, AccessLog access, JdbcTemplate jdbc,
+			PlatformTransactionManager tm) {
+		this.tx = new TransactionTemplate(tm);
 		this.shares = shares;
 		this.practices = practices;
 		this.referrals = referrals;
@@ -106,10 +112,10 @@ public class ReferralNetwork {
 		Referral r = repository.findByIdAndOrganizationId(referralId, org).orElseThrow(() -> ApiException.notFound("Referral not found."));
 		Share s = shares.of(org, referralId);
 		if (s != null) {
-			Practice there = practices.find(s.otherOrg(org));
+			Practice there = practices.party(s.otherOrg(org));
 			boolean otherOpen = repository.findByIdAndOrganizationId(s.otherReferral(org), s.otherOrg(org)).map(Referral::isOpen).orElse(false);
-			return new NetworkInfo(true, there.displayName(), there.legalName(), there.npi(), there.address(), there.acceptingNew(), false, null,
-					s.createdAt(), s.openedAt(), s.openedBy(), there.verified() && (r.isOpen() || otherOpen),
+			return new NetworkInfo(true, there.displayName(), there.legalName(), there.npi(), there.address(), there.verified(), there.acceptingNew(), false, null,
+					s.createdAt(), s.openedAt(), s.openedBy(), reachable(s, there) && (r.isOpen() || otherOpen),
 					s.checkPatient() && !s.sentBy(org) ? duplicates(org, r.getPatientId()) : List.of());
 		}
 		Practice there = r.isOutbound() ? practices.of(partner(r)) : null;
@@ -118,7 +124,7 @@ public class ReferralNetwork {
 		}
 		String problem = practices.isVerified(org) ? r.getStatus() == ReferralStatus.DRAFT ? practices.sendProblem(org) : null
 				: "This office is on Utessa. Join the Utessa network to send it there.";
-		return new NetworkInfo(false, there.displayName(), there.legalName(), there.npi(), there.address(), there.acceptingNew(), problem == null, problem,
+		return new NetworkInfo(false, there.displayName(), there.legalName(), there.npi(), there.address(), true, there.acceptingNew(), problem == null, problem,
 				null, null, null, false, List.of());
 	}
 
@@ -131,7 +137,7 @@ public class ReferralNetwork {
 			return;
 		}
 		Share s = shares.of(org, referralId);
-		Practice here = practices.find(org);
+		Practice here = practices.party(org);
 		TenantContext.callAs(s.senderOrg(), () -> {
 			repository.findByIdAndOrganizationId(s.senderReferral(), s.senderOrg()).ifPresent(r -> referrals.logAs(null, signed(who, here),
 					ActivityType.SYSTEM, r, "Referral opened by " + here.displayName(), null));
@@ -141,10 +147,10 @@ public class ReferralNetwork {
 
 	// ── sending ─────────────────────────────────────────────────────────
 
-	/** The verified practice behind an email, when we may send there inside Utessa too. */
+	/** The verified practice behind an email. We don't have to join for this: the referral belongs in its list, not behind a link. */
 	Practice behindEmail(String email) {
 		Practice there = practices.byOwnerEmail(email);
-		return there == null || there.orgId().equals(support.orgId()) || !practices.isVerified(support.orgId()) ? null : there;
+		return there == null || there.orgId().equals(support.orgId()) || practices.party(support.orgId()).refused() ? null : there;
 	}
 
 	/** Puts our referral into the partner's own Utessa account, or sends it again after they asked for something. */
@@ -155,12 +161,12 @@ public class ReferralNetwork {
 
 	private Referral first(UserPrincipal principal, Referral r, Practice chosen, String note) {
 		UUID org = support.orgId();
-		Practice here = practices.find(org);
+		Practice here = practices.party(org);
 		Practice there = chosen != null ? chosen : practices.of(partner(r));
 		if (there == null) {
 			throw ApiException.conflict("This office is not in the Utessa network. Send the referral by secure link or fax.");
 		}
-		if (here == null || !here.verified()) {
+		if (chosen == null && !here.verified()) {
 			throw ApiException.conflict("Join the Utessa network first. An owner or admin can do it on the Referrals page.");
 		}
 		String actor = signed(support.actorName(principal), here);
@@ -179,9 +185,9 @@ public class ReferralNetwork {
 		if (r.getStatus() != ReferralStatus.NEEDS_INFO) {
 			throw ApiException.conflict("This referral is already in Utessa at the other practice. Use a message for anything new.");
 		}
-		Practice there = active(s.receiverOrg());
+		Practice there = active(s, s.receiverOrg());
 		String who = support.actorName(principal);
-		String actor = signed(who, practices.find(s.senderOrg()));
+		String actor = signed(who, practices.party(s.senderOrg()));
 		if (CrmSupport.clean(note) != null) {
 			message(r, s, who, note);
 		}
@@ -194,7 +200,7 @@ public class ReferralNetwork {
 			}
 			task(q, TaskService.REFERRAL_PREFIX + "the sender answered about " + patientName(q), Instant.now());
 		});
-		notice(there, "An answer about a referral", practices.find(s.senderOrg()).displayName() + " answered your question about a referral.", s.receiverReferral());
+		notice(there, "An answer about a referral", practices.party(s.senderOrg()).displayName() + " answered your question about a referral.", s.receiverReferral());
 		return saved;
 	}
 
@@ -264,7 +270,7 @@ public class ReferralNetwork {
 		if (s == null) {
 			return;
 		}
-		Practice here = practices.find(e.referral().getOrganizationId());
+		Practice here = practices.party(e.referral().getOrganizationId());
 		String actor = e.principal() == null ? here.displayName() : signed(support.actorName(e.principal()), here);
 		if (s.sentBy(e.referral().getOrganizationId())) {
 			inOther(s, s.receiverOrg(), q -> senderMoved(e.referral(), q, here, actor));
@@ -283,7 +289,7 @@ public class ReferralNetwork {
 			q.setClosedReason("Cancelled by " + sender.displayName());
 			referrals.move(null, actor, q, ReferralStatus.CANCELLED, SOURCE, "The sender cancelled the referral", saying("Reason: ", r.getClosedReason()));
 			task(q, sender.displayName() + " cancelled the referral for " + patientName(q) + (booked ? ": a visit is booked, please check it" : ""), Instant.now());
-			notice(practices.find(q.getOrganizationId()), "A referral was cancelled", sender.displayName() + " cancelled a referral.", q.getId());
+			notice(practices.party(q.getOrganizationId()), "A referral was cancelled", sender.displayName() + " cancelled a referral.", q.getId());
 		} else if (r.getStatus() == ReferralStatus.REPORT_RECEIVED && q.getStatus() == ReferralStatus.SEEN) {
 			referrals.move(null, actor, q, ReferralStatus.COMPLETED, SOURCE, "The sender has the report, referral closed", null);
 		}
@@ -323,7 +329,7 @@ public class ReferralNetwork {
 				q.setNeedsInfo(r.getNeedsInfo());
 				referrals.move(null, actor, q, to, SOURCE, "Needs information: " + r.getNeedsInfo(), null);
 				task(q, TaskService.REFERRAL_PREFIX + office + " needs information about " + patientName(q), Instant.now());
-				notice(practices.find(q.getOrganizationId()), office + " needs more information", office + " needs more information about a patient you referred.", q.getId());
+				notice(practices.party(q.getOrganizationId()), office + " needs more information", office + " needs more information about a patient you referred.", q.getId());
 			}
 			case DECLINED, CANCELLED -> {
 				String reason = to == ReferralStatus.DECLINED ? r.getDeclineReason() : r.getClosedReason();
@@ -331,7 +337,7 @@ public class ReferralNetwork {
 				q.setDeclineReason(reason);
 				referrals.move(null, actor, q, ReferralStatus.DECLINED, SOURCE, "Declined: " + reason, null);
 				task(q, TaskService.REFERRAL_PREFIX + office + " declined " + patientName(q) + ", choose another office", Instant.now());
-				notice(practices.find(q.getOrganizationId()), office + " can't accept a referral", office + " declined a patient you referred. Please choose another office.",
+				notice(practices.party(q.getOrganizationId()), office + " can't accept a referral", office + " declined a patient you referred. Please choose another office.",
 						q.getId());
 			}
 			case COMPLETED -> referrals.logAs(null, actor, ActivityType.SYSTEM, q, office + " closed the referral. The report should reach you another way.", null);
@@ -348,9 +354,9 @@ public class ReferralNetwork {
 		if (s == null || !s.sentBy(e.referral().getOrganizationId()) || e.changes().isEmpty()) {
 			return;
 		}
-		active(s.receiverOrg());
+		active(s, s.receiverOrg());
 		Referral r = e.referral();
-		Practice here = practices.find(s.senderOrg());
+		Practice here = practices.party(s.senderOrg());
 		String actor = signed(support.actorName(e.principal()), here);
 		inOther(s, s.receiverOrg(), q -> {
 			if (!q.isOpen()) {
@@ -374,8 +380,8 @@ public class ReferralNetwork {
 		if (s == null || !s.sentBy(r.getOrganizationId())) {
 			return;
 		}
-		Practice here = practices.find(s.senderOrg());
-		active(s.receiverOrg());
+		Practice here = practices.party(s.senderOrg());
+		active(s, s.receiverOrg());
 		documents.give(s.senderOrg(), r.getId(), s.receiverOrg(), s.receiverReferral(), s.id(), "DOCUMENT", documentId);
 		inOther(s, s.receiverOrg(), q -> {
 			referrals.logAs(null, signed(support.actorName(principal), here), ActivityType.SYSTEM, q, "Document added by the sender", null);
@@ -390,14 +396,14 @@ public class ReferralNetwork {
 			return false;
 		}
 		UUID org = r.getOrganizationId();
-		Practice there = active(s.otherOrg(org));
+		Practice there = active(s, s.otherOrg(org));
 		boolean otherOpen = repository.findByIdAndOrganizationId(s.otherReferral(org), s.otherOrg(org)).map(Referral::isOpen).orElse(false);
 		if (!r.isOpen() && !otherOpen) {
 			throw ApiException.conflict("This referral is closed in both practices.");
 		}
 		message(r, s, support.actorName(principal), text);
 		referrals.logAs(principal, ActivityType.SYSTEM, r, "Message sent to " + there.displayName(), null);
-		Practice here = practices.find(org);
+		Practice here = practices.party(org);
 		inOther(s, there.orgId(), q -> task(q, "Message from " + here.displayName() + " about " + patientName(q) + ": read and answer", Instant.now()));
 		notice(there, "New message from " + here.displayName(), here.displayName() + " sent you a message about a referral.", s.otherReferral(org));
 		return true;
@@ -422,14 +428,14 @@ public class ReferralNetwork {
 		UUID newest = jdbc.queryForObject("SELECT id FROM crm_referral_documents WHERE organization_id = ? AND referral_id = ? AND kind = 'REPORT' "
 				+ "ORDER BY created_at DESC LIMIT 1", UUID.class, s.receiverOrg(), s.receiverReferral());
 		documents.give(s.receiverOrg(), s.receiverReferral(), s.senderOrg(), s.senderReferral(), s.id(), "REPORT", newest);
-		notice(practices.find(s.senderOrg()), practices.find(s.receiverOrg()).displayName() + " sent you a report",
+		notice(practices.party(s.senderOrg()), practices.party(s.receiverOrg()).displayName() + " sent you a report",
 				"The report for a patient you referred is in Utessa.", s.senderReferral());
 	}
 
 	/** Asks the receiver for its report. */
 	void askReport(Share s) {
-		Practice here = practices.find(s.senderOrg());
-		Practice there = active(s.receiverOrg());
+		Practice here = practices.party(s.senderOrg());
+		Practice there = active(s, s.receiverOrg());
 		inOther(s, s.receiverOrg(), q -> {
 			referrals.logAs(null, here.displayName(), ActivityType.SYSTEM, q, "The sender asked for the report", null);
 			task(q, "Send the report for " + patientName(q) + " to " + here.displayName(), Instant.now());
@@ -440,7 +446,7 @@ public class ReferralNetwork {
 
 	/** Signs the history of the other practice, e.g. "Anna Cole (Heart Center)". */
 	String signature(UserPrincipal principal) {
-		return signed(support.actorName(principal), practices.find(support.orgId()));
+		return signed(support.actorName(principal), practices.party(support.orgId()));
 	}
 
 	// ── the same patient? ───────────────────────────────────────────────
@@ -517,23 +523,46 @@ public class ReferralNetwork {
 
 	// ── secure links that can move into Utessa ──────────────────────────
 
+	private record Waiting(UUID org, UUID referral, String email) {
+	}
+
+	/**
+	 * Open referrals behind a secure link whose reader owns a checked practice, whether or not the sender joined.
+	 * {@code orgId}: only those this practice sent or received; null = all.
+	 */
+	private List<Waiting> waitingLinks(UUID orgId) {
+		return jdbc.query("SELECT l.organization_id, l.referral_id, l.email FROM crm_referral_links l WHERE l.audience = 'RECEIVER' AND l.referral_id IS NOT NULL "
+				+ "AND l.revoked_at IS NULL AND l.locked_at IS NULL AND NOT EXISTS (SELECT 1 FROM network_practices x WHERE x.organization_id = l.organization_id "
+				+ "AND x.status = 'REJECTED') AND EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id JOIN network_practices n "
+				+ "ON n.organization_id = m.organization_id AND n.status = 'VERIFIED' WHERE m.role = 'OWNER' AND u.email_verified AND LOWER(u.email) = LOWER(l.email) "
+				+ "AND m.organization_id <> l.organization_id AND (?::uuid IS NULL OR ?::uuid IN (m.organization_id, l.organization_id))) ORDER BY l.created_at",
+				(rs, i) -> new Waiting(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3)), orgId, orgId);
+	}
+
+	private void moveIn(Waiting w) {
+		Practice there = practices.byOwnerEmail(w.email());
+		if (there != null && !there.orgId().equals(w.org())) {
+			TenantContext.callAs(w.org(), () -> {
+				moveIn(w.referral(), practices.party(w.org()), there);
+				return null;
+			});
+		}
+	}
+
 	/** A practice was verified: open referrals that wait behind a secure link go into the account of the office that got them. */
 	@EventListener
 	public void practiceVerified(PracticeVerified e) {
-		record Waiting(UUID org, UUID referral, String email) {
-		}
-		List<Waiting> all = jdbc.query("SELECT l.organization_id, l.referral_id, l.email FROM crm_referral_links l JOIN network_practices n "
-				+ "ON n.organization_id = l.organization_id AND n.status = 'VERIFIED' WHERE l.audience = 'RECEIVER' AND l.referral_id IS NOT NULL "
-				+ "AND l.revoked_at IS NULL AND l.locked_at IS NULL AND (l.organization_id = ? OR EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id "
-				+ "WHERE m.organization_id = ? AND m.role = 'OWNER' AND LOWER(u.email) = LOWER(l.email))) ORDER BY l.created_at",
-				(rs, i) -> new Waiting(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3)), e.orgId(), e.orgId());
-		for (Waiting w : all) {
-			Practice there = practices.byOwnerEmail(w.email());
-			if (there != null && !there.orgId().equals(w.org())) {
-				TenantContext.callAs(w.org(), () -> {
-					moveIn(w.referral(), practices.find(w.org()), there);
-					return null;
-				});
+		waitingLinks(e.orgId()).forEach(this::moveIn);
+	}
+
+	/** Referrals that waited for their sender to join, from before that stopped being needed. One bad one doesn't stop the others. */
+	@EventListener(ApplicationReadyEvent.class)
+	public void moveInLeftovers() {
+		for (Waiting w : waitingLinks(null)) {
+			try {
+				tx.executeWithoutResult(s -> moveIn(w));
+			} catch (RuntimeException ex) {
+				log.warn("Referral {} could not move into the receiver's account: {}", w.referral(), ex.getMessage());
 			}
 		}
 	}
@@ -581,11 +610,15 @@ public class ReferralNetwork {
 		TenantContext.callAs(otherOrg, run);
 	}
 
-	/** Nothing new goes to a practice that left the network or waits for a new check. */
-	private Practice active(UUID orgId) {
-		Practice p = practices.find(orgId);
-		if (p == null || !p.verified()) {
-			throw ApiException.conflict((p == null ? "The other practice" : p.displayName()) + " can't receive anything in Utessa right now. Please call them.");
+	/** Patients go only to a practice Utessa checked. Answers go back to the sender of its own referral, joined or not, unless Utessa refused it. */
+	private static boolean reachable(Share s, Practice p) {
+		return s.sentBy(p.orgId()) ? !p.refused() : p.verified();
+	}
+
+	private Practice active(Share s, UUID orgId) {
+		Practice p = practices.party(orgId);
+		if (!reachable(s, p)) {
+			throw ApiException.conflict(p.displayName() + " can't receive anything in Utessa right now. Please call them.");
 		}
 		return p;
 	}

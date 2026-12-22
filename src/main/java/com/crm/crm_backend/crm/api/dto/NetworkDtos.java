@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -75,9 +76,7 @@ public final class NetworkDtos {
 			boolean twoStepOn,
 			/* No paid plan: how many first sends are left this month. Null = no limit. */
 			Integer sendsLeft,
-			Integer sendsPerMonth,
-			/* Our open referrals at practices that are already checked: they move into those accounts once we are checked too. */
-			int referralsWaiting) {
+			Integer sendsPerMonth) {
 	}
 
 	public record DirectoryPractice(UUID id, String name, String legalName, String npi, String specialty, String services, String insurances,
@@ -87,10 +86,8 @@ public final class NetworkDtos {
 	public record PartnerId(UUID id) {
 	}
 
-	/** A referral sent to this person's email by secure link that is not in the account yet. No patient details; opening it still needs a code. */
-	public record WaitingReferral(UUID id, String practiceName, Instant sentAt, Instant openedAt, String token,
-			/* The sending practice is checked in the network. When it is not, the referral can't move in yet. */
-			boolean senderChecked) {
+	/** A referral sent to this person's email by secure link that is not in the account yet. No patient details. */
+	public record WaitingReferral(UUID id, String practiceName, Instant sentAt, Instant openedAt, String token) {
 	}
 
 	public record PossibleDuplicate(UUID id, String name, LocalDate dateOfBirth, String phone) {
@@ -107,6 +104,8 @@ public final class NetworkDtos {
 			String officeLegalName,
 			String officeNpi,
 			String officeAddress,
+			/* Utessa checked the other practice by phone. A sender may not have joined. */
+			boolean officeChecked,
 			boolean acceptingNew,
 			boolean canSend,
 			String problem,
@@ -127,11 +126,13 @@ public final class NetworkDtos {
 			@NotBlank(message = "Enter your practice name.") @Size(max = 255) String practiceName,
 			@NotBlank(message = "Enter your name.") @Size(max = 100) String fullName,
 			@NotBlank(message = "Use a password of at least 8 characters.") @Size(min = 8, max = 64, message = "Use a password of at least 8 characters.") String password,
+			@Size(max = 40) String phone,
+			@Min(value = 1, message = "Choose your team size.") Integer teamSizeBand,
 			@AssertTrue(message = "Accept the terms and BAA to create your account.") boolean termsAccepted) {
 	}
 
-	/** Offered on the secure page after the code proved the email. {@code received}: referrals sent to this email so far. */
-	public record AccountOffer(String email, boolean hasAccount, int received) {
+	/** Offered on the secure page after the code proved the email. {@code received}: referrals sent to this email so far. {@code linkId}: opens this referral inside Utessa. */
+	public record AccountOffer(String email, boolean hasAccount, int received, UUID linkId) {
 	}
 
 	// ── Utessa staff ────────────────────────────────────────────────────

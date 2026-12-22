@@ -35,6 +35,10 @@ public final class OutsideDtos {
 	public record Opened(String session, OutsideView view) {
 	}
 
+	/** Opened by the signed-in owner. {@code referralId}: it already moved into the account, open that one instead. */
+	public record WaitingOpened(String session, OutsideView view, UUID referralId) {
+	}
+
 	public record ReferenceBody(
 			@NotBlank(message = "Enter the reference number.") @Size(max = 20) String reference,
 			@NotBlank(message = "Enter your office's email.") @Email(message = "Email is not valid.") @Size(max = 255) String email) {

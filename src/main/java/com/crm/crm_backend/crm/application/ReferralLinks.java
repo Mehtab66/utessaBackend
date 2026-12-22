@@ -198,17 +198,15 @@ public class ReferralLinks {
 
 	/** Referrals that still need something from this person, sent to their proven email by a link that still works. */
 	List<WaitingReferral> waiting(UUID userId, UUID ownOrg) {
-		record Row(UUID id, UUID org, Instant sentAt, Instant openedAt, String token, boolean senderChecked) {
+		record Row(UUID id, UUID org, Instant sentAt, Instant openedAt, String token) {
 		}
-		return jdbc.query("SELECT l.id, l.organization_id, l.created_at, l.opened_at, l.token_enc, EXISTS (SELECT 1 FROM network_practices n "
-				+ "WHERE n.organization_id = l.organization_id AND n.status = 'VERIFIED') FROM crm_referral_links l "
+		return jdbc.query("SELECT l.id, l.organization_id, l.created_at, l.opened_at, l.token_enc FROM crm_referral_links l "
 				+ "JOIN users u ON LOWER(u.email) = LOWER(l.email) AND u.email_verified JOIN crm_referrals r ON r.id = l.referral_id "
 				+ "WHERE u.id = ? AND l.audience = 'RECEIVER' AND l.organization_id <> ? AND l.revoked_at IS NULL AND l.locked_at IS NULL "
 				+ "AND l.expires_at > NOW() AND r.closed_at IS NULL AND r.status NOT IN ('DECLINED', 'REPORT_RECEIVED') ORDER BY l.created_at DESC", (rs, i) -> new Row(rs.getObject(1, UUID.class),
-						rs.getObject(2, UUID.class), rs.getTimestamp(3).toInstant(), instant(rs, "opened_at"), rs.getString(5),
-						rs.getBoolean(6)), userId, ownOrg)
+						rs.getObject(2, UUID.class), rs.getTimestamp(3).toInstant(), instant(rs, "opened_at"), rs.getString(5)), userId, ownOrg)
 				.stream().map(w -> new WaitingReferral(w.id(), TenantContext.callAs(w.org(), () -> letterheads.of(w.org()).name()), w.sentAt(),
-						w.openedAt(), cipher.decrypt(w.token()), w.senderChecked())).toList();
+						w.openedAt(), cipher.decrypt(w.token()))).toList();
 	}
 
 	/** The link that opens this referral right now, or null. */
@@ -278,6 +276,39 @@ public class ReferralLinks {
 		jdbc.update("UPDATE crm_referral_link_codes SET used_at = NOW() WHERE id = ?", row.id());
 		jdbc.update("UPDATE crm_referral_links SET wrong_codes = 0, opened_at = COALESCE(opened_at, NOW()), last_opened_at = NOW(), last_opened_by = ? "
 				+ "WHERE id = ?", name, link.id());
+		return startSession(link, name);
+	}
+
+	/** {@code link}: null when the referral already moved into the account; then {@code movedTo} is the referral there. */
+	record OwnLink(Link link, UUID movedTo) {
+	}
+
+	/**
+	 * A link sent to the email this signed-in owner proved before, so no second code is needed. Same rule as for
+	 * {@link #waiting}: the email decides, and somebody else's link looks like one that does not exist.
+	 */
+	OwnLink ownLink(UUID linkId, UUID userId, UUID ownOrg) {
+		Link link = jdbc.query(SELECT + "l WHERE id = ? AND audience = 'RECEIVER' AND organization_id <> ? AND EXISTS (SELECT 1 FROM users u "
+				+ "WHERE u.id = ? AND u.email_verified AND LOWER(u.email) = LOWER(l.email)) FOR UPDATE", ReferralLinks::map2, linkId, ownOrg, userId)
+				.stream().findFirst().map(this::open).orElseThrow(() -> ApiException.notFound(
+						"This referral was not sent to the email you sign in with. Sign in with the email that got the link."));
+		if (!isMoved(linkId)) {
+			requireUsable(link);
+			return new OwnLink(link, null);
+		}
+		return new OwnLink(null, jdbc.queryForList("SELECT receiver_referral_id FROM crm_referral_shares WHERE sender_org_id = ? AND sender_referral_id = ? "
+				+ "AND receiver_org_id = ?", UUID.class, link.orgId(), link.referralId(), ownOrg).stream().findFirst()
+				.orElseThrow(() -> ApiException.notFound("Referral not found.")));
+	}
+
+	/** Opens the link for its owner inside Utessa. Check with {@link #ownLink} first. */
+	String openSignedIn(Link link, String person) {
+		jdbc.update("UPDATE crm_referral_links SET opened_at = COALESCE(opened_at, NOW()), last_opened_at = NOW(), last_opened_by = ? WHERE id = ?",
+				person, link.id());
+		return startSession(link, person);
+	}
+
+	private String startSession(Link link, String name) {
 		jdbc.update("DELETE FROM crm_referral_link_sessions WHERE expires_at < NOW() - INTERVAL '1 day'");
 		String session = secret();
 		jdbc.update("INSERT INTO crm_referral_link_sessions (id, link_id, token_hash, person_name, expires_at) VALUES (?, ?, ?, ?, ?)",

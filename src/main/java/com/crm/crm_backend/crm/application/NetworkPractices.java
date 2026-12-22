@@ -38,6 +38,7 @@ import com.crm.crm_backend.marketing.application.NpiRegistryClient;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.tenant.TenantContext;
 import com.crm.crm_backend.team.api.TeamDtos.SecurityUpdate;
 import com.crm.crm_backend.team.application.TeamService;
 
@@ -65,6 +66,11 @@ public class NetworkPractices {
 			return "VERIFIED".equals(status);
 		}
 
+		/** Utessa refused or removed it: nothing goes to it or comes from it inside Utessa. */
+		boolean refused() {
+			return "REJECTED".equals(status);
+		}
+
 		String address() {
 			return joined(street, city, words(state, zip));
 		}
@@ -80,12 +86,15 @@ public class NetworkPractices {
 	private final TeamService team;
 	private final TwoStepPolicy twoStep;
 	private final ApplicationEventPublisher events;
+	private final PracticeLetterhead letterheads;
 	private final TransactionTemplate tx;
 	private final int freeMonthlySends;
 
 	public NetworkPractices(JdbcTemplate jdbc, CrmSupport support, TokenCipher cipher, NpiRegistryClient registry, ReferralLinks links,
 			ReferralPartnerRepository partners, EntitlementService entitlements, TeamService team, TwoStepPolicy twoStep,
-			ApplicationEventPublisher events, PlatformTransactionManager tm, @Value("${referrals.free-monthly-sends:10}") int freeMonthlySends) {
+			ApplicationEventPublisher events, PlatformTransactionManager tm, @Value("${referrals.free-monthly-sends:10}") int freeMonthlySends,
+			PracticeLetterhead letterheads) {
+		this.letterheads = letterheads;
 		this.jdbc = jdbc;
 		this.support = support;
 		this.cipher = cipher;
@@ -105,6 +114,21 @@ public class NetworkPractices {
 	/** The practice's place in the network whatever its status, or null. */
 	public Practice find(UUID orgId) {
 		return orgId == null ? null : jdbc.query(SELECT + "WHERE organization_id = ?", NetworkPractices::map, orgId).stream().findFirst().orElse(null);
+	}
+
+	/**
+	 * The same, also for a practice that never joined: only its name and contact are known then. A practice joins for
+	 * itself, so a sender that did not join still reaches a receiver that did.
+	 */
+	Practice party(UUID orgId) {
+		Practice joined = find(orgId);
+		if (joined != null || orgId == null) {
+			return joined;
+		}
+		PracticeLetterhead.Letterhead l = TenantContext.callAs(orgId, () -> letterheads.of(orgId));
+		String email = jdbc.queryForList("SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.organization_id = ? AND m.role = 'OWNER' "
+				+ "ORDER BY m.created_at LIMIT 1", String.class, orgId).stream().findFirst().orElse(null);
+		return new Practice(orgId, null, l.name(), l.name(), null, l.phone(), l.fax(), null, null, null, null, true, email, null, "NONE");
 	}
 
 	public boolean isVerified(UUID orgId) {
@@ -175,7 +199,6 @@ public class NetworkPractices {
 		Integer left = sendsLeft(org);
 		Integer perMonth = left == null ? null : freeMonthlySends;
 		boolean twoStepOn = twoStep.enabled(p.userId());
-		int waiting = referralsWaiting(org);
 		return jdbc.query("SELECT * FROM network_practices WHERE organization_id = ?", (rs, i) -> new MyPractice(rs.getString("status"), rs.getString("npi"),
 				rs.getString("legal_name"), rs.getString("registry_phone"), rs.getString("registry_address"), rs.getString("display_name"),
 				rs.getString("specialty"), rs.getString("services"), rs.getString("insurances"), rs.getString("phone"), rs.getString("fax"),
@@ -183,24 +206,13 @@ public class NetworkPractices {
 				rs.getBoolean("listed"), rs.getString("notify_email"), rs.getObject("owner_user_id", UUID.class),
 				canEdit && "PENDING".equals(rs.getString("status")) && rs.getString("code_enc") != null ? cipher.decrypt(rs.getString("code_enc")) : null,
 				rs.getString("reject_reason"), rs.getString("terms_accepted_by_name"), rs.getTimestamp("terms_accepted_at").toInstant(), canEdit, twoStepOn,
-				left, perMonth, waiting), org).stream().findFirst()
+				left, perMonth), org).stream().findFirst()
 				.orElseGet(() -> new MyPractice("NONE", null, null, null, null, null, null, null, null, null, null, null, null, null, null, true, true,
-						p.email(), null, null, null, null, null, canEdit, twoStepOn, left, perMonth, waiting));
-	}
-
-	/** The sender's side of {@link #waiting}: secure links of ours whose reader already owns a verified practice. */
-	private int referralsWaiting(UUID org) {
-		Integer n = jdbc.queryForObject("SELECT COUNT(DISTINCT l.referral_id) FROM crm_referral_links l JOIN crm_referrals r ON r.id = l.referral_id "
-				+ "WHERE l.organization_id = ? AND l.audience = 'RECEIVER' AND l.revoked_at IS NULL AND l.locked_at IS NULL AND l.expires_at > NOW() "
-				+ "AND r.closed_at IS NULL AND r.status NOT IN ('DRAFT', 'DECLINED', 'REPORT_RECEIVED') AND EXISTS (SELECT 1 FROM users u "
-				+ "JOIN memberships m ON m.user_id = u.id AND m.role = 'OWNER' JOIN network_practices n ON n.organization_id = m.organization_id "
-				+ "WHERE LOWER(u.email) = LOWER(l.email) AND u.email_verified AND n.status = 'VERIFIED' AND n.organization_id <> l.organization_id)",
-				Integer.class, org);
-		return n == null ? 0 : n;
+						p.email(), null, null, null, null, null, canEdit, twoStepOn, left, perMonth));
 	}
 
 	/**
-	 * Referrals that came by secure link and wait outside the account until both practices are checked. Same rule as for
+	 * Referrals that came by secure link and wait outside the account until this practice is checked. Same rule as for
 	 * moving them in: only the owner's own proven email counts.
 	 */
 	public List<WaitingReferral> waiting(UserPrincipal p) {
@@ -319,7 +331,7 @@ public class NetworkPractices {
 	ReferralPartner partnerFor(Practice there) {
 		List<ReferralPartner> ours = partners.findByOrganizationIdOrderByNameAsc(support.orgId());
 		ReferralPartner found = ours.stream().filter(x -> there.orgId().equals(x.getNetworkOrgId())).findFirst()
-				.or(() -> ours.stream().filter(x -> x.getNetworkOrgId() == null && there.npi().equals(x.getNpi())).findFirst()).orElse(null);
+				.or(() -> ours.stream().filter(x -> there.npi() != null && x.getNetworkOrgId() == null && there.npi().equals(x.getNpi())).findFirst()).orElse(null);
 		if (found == null) {
 			found = new ReferralPartner();
 			found.setName(there.displayName());

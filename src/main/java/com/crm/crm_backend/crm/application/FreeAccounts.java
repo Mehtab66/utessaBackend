@@ -54,8 +54,8 @@ public class FreeAccounts {
 	}
 
 	/** For somebody who already proved this email with a code. */
-	public AccountOffer offer(String email) {
-		return new AccountOffer(email, has(email), links.received(email));
+	public AccountOffer offer(ReferralLinks.Link link) {
+		return new AccountOffer(link.email(), has(link.email()), links.received(link.email()), link.id());
 	}
 
 	/** {@code email} was proved with the one-time code, so no second code is needed. */
@@ -68,6 +68,7 @@ public class FreeAccounts {
 		user.setEmail(email.trim().toLowerCase());
 		user.setFullName(body.fullName().trim());
 		user.setPasswordHash(passwords.encode(body.password()));
+		user.setPhone(CrmSupport.clean(body.phone()));
 		user.setEmailVerified(true);
 		user.setPlatformRole(PlatformRole.NONE);
 		users.saveAndFlush(user);
@@ -76,6 +77,7 @@ public class FreeAccounts {
 		Organization org = new Organization();
 		org.setName(body.practiceName().trim());
 		org.setSlug(slugs.uniqueSlug(body.practiceName()));
+		org.setTeamSizeBand(body.teamSizeBand());
 		org.setTrialStartsAt(now);
 		org.setTrialEndsAt(now); // no trial: nothing ends and nothing is charged later
 		org.setReferralsFree(true);
