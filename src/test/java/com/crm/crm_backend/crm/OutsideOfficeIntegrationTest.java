@@ -1,5 +1,7 @@
 package com.crm.crm_backend.crm;
 
+import com.crm.crm_backend.identity.domain.User;
+import com.crm.crm_backend.identity.domain.PlatformRole;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -81,12 +83,26 @@ class OutsideOfficeIntegrationTest extends BillingIntegrationTestBase {
 	void setUp() throws Exception {
 		freshMail();
 		jdbc.update("DELETE FROM crm_outside_limits");
+		officeHasAccount();
 		org = practice(1).getId();
 		owner = memberSession(org, "OWNER");
 		partner = UUID.fromString(ok(owner, post("/api/v1/crm/referral-partners"), "{\"name\":\"Heart Center\",\"specialty\":\"Cardiology\"}").path("id").asText());
 	}
 
 	/* ── helpers ─────────────────────────────────────────────────────── */
+
+	/** The office that gets our referrals already uses Utessa. Offices without an account: ReferralNetworkIntegrationTest. */
+	void officeHasAccount() {
+		if (!userRepository.existsByEmailIgnoreCase(OFFICE)) {
+			User u = new User();
+			u.setEmail(OFFICE);
+			u.setPasswordHash("x");
+			u.setFullName("Anna Cole");
+			u.setEmailVerified(true);
+			u.setPlatformRole(PlatformRole.NONE);
+			userRepository.saveAndFlush(u);
+		}
+	}
 
 	void freshMail() {
 		reset(mail);

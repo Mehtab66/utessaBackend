@@ -219,12 +219,13 @@ public class ReferralLinks {
 
 	/** The newest link, for the referral page. */
 	public LinkInfo info(UUID orgId, UUID referralId) {
-		return jdbc.query("SELECT * FROM crm_referral_links WHERE organization_id = ? AND referral_id = ? ORDER BY created_at DESC LIMIT 1", (rs, i) -> {
+		return jdbc.query("SELECT l.*, l.audience = 'RECEIVER' AND NOT EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = LOWER(l.email)) AS needs_account "
+				+ "FROM crm_referral_links l WHERE l.organization_id = ? AND l.referral_id = ? ORDER BY l.created_at DESC LIMIT 1", (rs, i) -> {
 			Instant expires = rs.getTimestamp("expires_at").toInstant();
 			String state = rs.getTimestamp("moved_at") != null ? "MOVED" : rs.getTimestamp("revoked_at") != null ? "CANCELLED" : rs.getTimestamp("locked_at") != null ? "LOCKED"
 					: expires.isBefore(Instant.now()) ? "EXPIRED" : rs.getTimestamp("opened_at") != null ? "OPENED" : "SENT";
 			return new LinkInfo(rs.getString("email"), state, rs.getTimestamp("created_at").toInstant(), expires, instant(rs, "last_opened_at"),
-					rs.getString("last_opened_by"), rs.getString("email_error"));
+					rs.getString("last_opened_by"), rs.getString("email_error"), rs.getBoolean("needs_account"));
 		}, orgId, referralId).stream().findFirst().orElse(null);
 	}
 

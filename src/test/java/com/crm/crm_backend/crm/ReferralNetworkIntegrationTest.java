@@ -467,7 +467,21 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		JsonNode view = json.readTree(call(session, get(PUB + "/shared"), null).getContentAsString());
 		assertThat(view.path("account").path("hasAccount").asBoolean()).isFalse();
 		assertThat(view.path("account").path("received").asInt()).isEqualTo(1);
-		ok(session, post(PUB + "/shared/answer"), "{\"status\":\"ACCEPTED\"}");
+
+		// Before the account: who sent it and for what, never the patient, and nothing can be done with it
+		assertThat(view.path("serviceRequested").asText()).isEqualTo("Cardiology consult");
+		assertThat(view.path("canAnswer").asBoolean(true)).isFalse();
+		assertThat(view.path("files")).isEmpty();
+		assertThat(view.path("messages")).isEmpty();
+		assertThat(view.toString()).doesNotContain("Eva").doesNotContain("Stone").doesNotContain("1988").doesNotContain("Chest").doesNotContain("Hello");
+		refused(409, session, post(PUB + "/shared/answer"), "{\"status\":\"ACCEPTED\"}");
+		refused(409, session, post(PUB + "/shared/messages"), "{\"text\":\"hi\"}");
+		refused(409, session, get(PUB + "/shared/download"), null);
+		refused(409, session, multipart(PUB + "/shared/files").file(OutsideOfficeIntegrationTest.pdf("file", "r.pdf")), null);
+		UUID doc = jdbc.queryForObject("SELECT id FROM crm_referral_documents WHERE referral_id = ?", UUID.class, mine);
+		refused(409, session, get(PUB + "/shared/files/" + doc), null);
+		assertThat(status(a, mine)).isEqualTo("DELIVERED");
+		assertThat(detail(a, mine).path("link").path("needsAccount").asBoolean()).isTrue();
 
 		String body = "{\"practiceName\":\"Skin Care PLLC\",\"fullName\":\"Sam Lee\",\"password\":\"Long-enough-1\",\"termsAccepted\":true}";
 		refused(401, null, post(PUB + "/shared/account"), body);
@@ -478,6 +492,15 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(made.getHeader("Set-Cookie")).contains("HttpOnly");
 		Cookie owner = made.getCookie(SessionCookieService.COOKIE_NAME);
 		refused(409, session, post(PUB + "/shared/account"), body);
+
+		// Right after it, the same page shows the referral and takes the answer. Nobody waits for the practice check.
+		JsonNode full = json.readTree(call(session, get(PUB + "/shared"), null).getContentAsString());
+		assertThat(full.path("patientName").asText()).isEqualTo("Eva Stone");
+		assertThat(full.path("messages").get(0).path("body").asText()).isEqualTo("Hello");
+		ok(session, post(PUB + "/shared/answer"), "{\"status\":\"ACCEPTED\"}");
+		assertThat(status(a, mine)).isEqualTo("ACCEPTED");
+		assertThat(detail(a, mine).path("link").path("needsAccount").asBoolean(true)).isFalse();
+		assertThat(history(a, mine)).contains("The office made its Utessa account");
 
 		// Only the referral pages, for free
 		JsonNode me = ok(owner, get("/api/v1/auth/me"), null);

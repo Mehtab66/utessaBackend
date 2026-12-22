@@ -272,7 +272,7 @@ public class ReferralFlowService {
 		String practice = letterheads.of(support.orgId()).name();
 		// Last, so nothing is saved when the email can't go out
 		links.mailNow(link, "You have a referral from " + practice, practice + " sent your office a patient referral. Open it to see the details and answer: "
-				+ "accept, decline or send the visit date. You don't need an account.", "Open the referral");
+				+ "accept, decline or send the visit date. If your office is new to Utessa, you make a free account first. It takes about a minute.", "Open the referral");
 		return saved;
 	}
 
@@ -794,9 +794,10 @@ public class ReferralFlowService {
 	}
 
 	/** The office opened our referral: better proof than a fax delivery report. */
-	void openedByOffice(Referral r, String actor) {
+	void openedByOffice(Referral r, String actor, boolean joined) {
 		if (r.isOutbound() && (r.getStatus() == ReferralStatus.SENT || r.getStatus() == ReferralStatus.FAX_FAILED)) {
-			referrals.move(null, actor, r, ReferralStatus.DELIVERED, "OFFICE_LINK", "Referral opened by the office", null);
+			referrals.move(null, actor, r, ReferralStatus.DELIVERED, "OFFICE_LINK",
+					joined ? "Referral opened by the office" : "The office opened the link, but has no Utessa account yet", null);
 		}
 	}
 

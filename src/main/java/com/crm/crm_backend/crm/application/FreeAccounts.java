@@ -24,8 +24,8 @@ import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 
 /**
- * The free account of an office that receives referrals. It opens the referral pages only and never ends. Nobody has
- * to make one: the secure link keeps working without it. Referrals move into the account after Utessa checked the practice.
+ * The free account of an office that receives referrals. It opens the referral pages only and never ends. The office
+ * makes one before it can see or answer a referral with the secure link. Referrals move into the account after Utessa checked the practice.
  */
 @Service
 public class FreeAccounts {
@@ -49,9 +49,13 @@ public class FreeAccounts {
 		this.links = links;
 	}
 
+	public boolean has(String email) {
+		return users.existsByEmailIgnoreCase(email);
+	}
+
 	/** For somebody who already proved this email with a code. */
 	public AccountOffer offer(String email) {
-		return new AccountOffer(email, users.existsByEmailIgnoreCase(email), links.received(email));
+		return new AccountOffer(email, has(email), links.received(email));
 	}
 
 	/** {@code email} was proved with the one-time code, so no second code is needed. */

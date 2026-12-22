@@ -31,6 +31,7 @@ import com.crm.crm_backend.crm.api.dto.OutsideDtos.WebReferral;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralAction;
 import com.crm.crm_backend.crm.application.ReferralLinks.Link;
 import com.crm.crm_backend.crm.application.ReferralLinks.Session;
+import com.crm.crm_backend.crm.domain.ActivityType;
 import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
@@ -47,7 +48,8 @@ import jakarta.annotation.PreDestroy;
 /**
  * What an office without Utessa can do with its secure link. Every call after the code needs the session that the
  * code started. The practice and the referral always come from that session, never from the request, so an office
- * can only ever reach its own referral.
+ * can only ever reach its own referral. An office that got our referral makes its free Utessa account first: until
+ * then it sees who sent it and for which service, never the patient.
  */
 @Service
 public class OutsideReferralService {
@@ -128,12 +130,13 @@ public class OutsideReferralService {
 			throw ex;
 		}
 		String session = (String) result;
+		boolean joined = joined(tx.execute(s -> links.session(session)).link());
 		OutsideView view = inside(session, (o, r) -> {
 			if (r != null) {
-				flow.openedByOffice(r, o.actor());
+				flow.openedByOffice(r, o.actor(), joined);
 			}
 			return view(o, r);
-		}, "VIEW", "Opened the referral with the secure link");
+		}, "VIEW", joined ? "Opened the referral with the secure link" : "Opened the secure link. No patient details shown: no Utessa account yet");
 		return new Opened(session, view);
 	}
 
@@ -172,7 +175,7 @@ public class OutsideReferralService {
 					Referral r = referrals.lock(f.id());
 					Link link = links.ensure(f.org(), f.id(), ReferralLinks.RECEIVER, email, flow.officeName(r), null);
 					String practice = letterheads.of(f.org()).name();
-					links.mailLater(link, "Your link to the referral from " + practice, "You asked to answer a faxed referral online.", "Open the referral");
+					links.mailLater(link, "Your link to the referral from " + practice, "You asked to answer a faxed referral online. If your office is new to Utessa, you make a free account first.", "Open the referral");
 				});
 			} finally {
 				TenantContext.clear();
@@ -247,7 +250,12 @@ public class OutsideReferralService {
 			throw ApiException.notFound("Referral not found.");
 		}
 		links.limit("account", who.link().email(), 5, Duration.ofHours(1), "Too many tries. Please try again in an hour.");
-		return accounts.create(who.link().email(), body);
+		AuthResponse made = accounts.create(who.link().email(), body);
+		inside(session, (o, r) -> {
+			referrals.logAs(null, o.actor(), ActivityType.SYSTEM, referral(o, r, true), "The office made its Utessa account", null);
+			return null;
+		}, "VIEW", "Made a Utessa account and opened the referral with the secure link");
+		return made;
 	}
 
 	// ── internals ───────────────────────────────────────────────────────
@@ -278,20 +286,31 @@ public class OutsideReferralService {
 	}
 
 	/** {@code receiver} true: only for an office that got our referral. Null: either side. */
-	private static Referral referral(Session o, Referral r, Boolean receiver) {
+	private Referral referral(Session o, Referral r, Boolean receiver) {
 		if (r == null) {
 			throw ApiException.conflict("The practice has not reviewed this referral yet. Please try again later, or call them.");
 		}
 		if (Boolean.TRUE.equals(receiver) && !o.link().isReceiver()) {
 			throw ApiException.notFound("Referral not found.");
 		}
+		if (!joined(o.link())) {
+			throw ApiException.conflict("Create your free Utessa account first. Then you can see the referral and answer it.");
+		}
 		return r;
+	}
+
+	/** Only the office that got our referral has to join. Offices that sent us a patient follow it without an account. */
+	private boolean joined(Link l) {
+		return !l.isReceiver() || accounts.has(l.email());
 	}
 
 	private OutsideView view(Session o, Referral r) {
 		var practice = letterheads.of(o.link().orgId());
 		if (r == null) {
 			return waitingForm(o, practice);
+		}
+		if (!joined(o.link())) {
+			return beforeJoining(o, r, practice);
 		}
 		boolean receiver = o.link().isReceiver();
 		UUID org = o.link().orgId();
@@ -308,6 +327,15 @@ public class OutsideReferralService {
 				documents.forOffice(org, r.getId(), o.link().id(), receiver),
 				messages.list(org, r.getId()).stream().map(m -> new OutsideMessage(m.fromOffice(), m.author(), m.body(), m.createdAt())).toList(),
 				receiver ? accounts.offer(o.link().email()) : null);
+	}
+
+	/** Enough to know what waits: no patient, reason, documents or messages. */
+	private OutsideView beforeJoining(Session o, Referral r, PracticeLetterhead.Letterhead practice) {
+		String status = shared(r);
+		return new OutsideView(o.link().audience(), practice.name(), practice.phone(), practice.fax(), o.link().officeName(), o.person(),
+				ReferralPdf.reference(r), status, words(status, r, practice.name()), r.isOpen(), false, r.getPriority() == Priority.URGENT,
+				r.getReceivedOn(), null, null, null, null, null, null, r.getServiceRequested(), null, null, null, null, null, null, null, null, null,
+				List.of(), List.of(), accounts.offer(o.link().email()));
 	}
 
 	/** A web form nobody at the practice has turned into a referral yet. */

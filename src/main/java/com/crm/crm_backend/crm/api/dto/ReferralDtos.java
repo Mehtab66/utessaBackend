@@ -208,7 +208,9 @@ public final class ReferralDtos {
 	}
 
 	/** state: SENT, OPENED, EXPIRED, LOCKED, CANCELLED or MOVED (into the office's own Utessa account). */
-	public record LinkInfo(String email, String state, Instant createdAt, Instant expiresAt, Instant lastOpenedAt, String lastOpenedBy, String emailError) {
+	public record LinkInfo(String email, String state, Instant createdAt, Instant expiresAt, Instant lastOpenedAt, String lastOpenedBy, String emailError,
+			/* The office that got our referral has no Utessa account yet, so it can't see the patient or answer. */
+			boolean needsAccount) {
 	}
 
 	public record MessageInfo(UUID id, boolean fromOffice, String author, String body, Instant readAt, Instant createdAt) {
