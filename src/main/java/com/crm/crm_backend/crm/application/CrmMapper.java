@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import com.crm.crm_backend.crm.api.dto.ActivityDtos.ActivityResponse;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentResponse;
 import com.crm.crm_backend.crm.api.dto.OpportunityDtos.OpportunityResponse;
+import com.crm.crm_backend.crm.api.dto.PatientDtos;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientResponse;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.ReferralResponse;
 import com.crm.crm_backend.crm.api.dto.TaskDtos.TaskResponse;
@@ -24,6 +25,10 @@ public final class CrmMapper {
 	}
 
 	public static PatientResponse patient(Patient p, ReferralPartner partner) {
+		return patient(p, partner, null);
+	}
+
+	public static PatientResponse patient(Patient p, ReferralPartner partner, PatientDtos.FromReferral referral) {
 		return new PatientResponse(
 				p.getId(), p.getLifecycleStage(), p.getLeadStatus(), p.getPriority(),
 				p.getFullName(), p.getFirstName(), p.getLastName(), p.getPreferredName(),
@@ -38,7 +43,7 @@ public final class CrmMapper {
 				p.getOwnerUserId(), p.getOwnerName(), p.getNextFollowUp(), p.getLastContactAt(), p.getCallOutcome(),
 				p.getLostReason(), p.getMrn(), p.getEhrPatientId(), p.getEhrSyncStatus(), p.getEhrSyncedAt(),
 				p.getConvertedAt(), p.getTags(), p.getNotes(), p.getCreatedAt(), p.getUpdatedAt(),
-				p.getCoverageType(), p.getInsuranceGroup(), p.getPolicyHolder(), p.isSmsReminders()
+				p.getCoverageType(), p.getInsuranceGroup(), p.getPolicyHolder(), p.isSmsReminders(), referral
 		);
 	}
 

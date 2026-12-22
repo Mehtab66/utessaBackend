@@ -433,6 +433,101 @@ class ReferralFlowIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(r.path("appointmentAt").isNull()).isTrue();
 	}
 
+	/* ── the lead follows its incoming referral ──────────────────────── */
+
+	JsonNode person(UUID patient) throws Exception {
+		return ok(get("/api/v1/crm/patients/" + patient), null);
+	}
+
+	UUID patientOf(JsonNode referral) {
+		return UUID.fromString(referral.path("patientId").asText());
+	}
+
+	JsonNode incomingFor(UUID patient) throws Exception {
+		return ok(post("/api/v1/crm/referrals"), """
+				{"patientId":"%s","direction":"INBOUND","referralPartnerId":"%s","serviceRequested":"New patient visit"}
+				""".formatted(patient, partner));
+	}
+
+	void calling(UUID referral) throws Exception {
+		step(referral, "accept", "{}");
+		step(referral, "insurance", "{\"insuranceStatus\":\"ACTIVE\",\"authorizationStatus\":\"NOT_NEEDED\"}");
+		assertThat(status(referral)).isEqualTo("CONTACTING_PATIENT");
+	}
+
+	static final String BOOK = "{\"appointmentAt\":\"" + Instant.now().plus(4, ChronoUnit.DAYS).truncatedTo(ChronoUnit.HOURS) + "\"}";
+
+	@Test
+	void theLeadFollowsItsReferralAndBecomesAPatientWhenSeen() throws Exception {
+		JsonNode r = incoming();
+		UUID id = id(r);
+		UUID patient = patientOf(r);
+		JsonNode lead = person(patient);
+		assertThat(lead.path("lifecycleStage").asText()).isEqualTo("LEAD");
+		assertThat(lead.path("leadStatus").asText()).isEqualTo("NEW");
+		assertThat(lead.path("referral").path("id").asText()).isEqualTo(id.toString());
+		assertThat(lead.path("referral").path("from").asText()).isEqualTo("Heart Center");
+		// The list has the same link
+		JsonNode list = ok(get("/api/v1/crm/patients?lifecycle=LEAD&source=Referral"), null);
+		assertThat(list).anySatisfy(x -> assertThat(x.path("referral").path("id").asText()).isEqualTo(id.toString()));
+
+		calling(id);
+		assertThat(person(patient).path("leadStatus").asText()).isEqualTo("ATTEMPTING_CONTACT");
+		step(id, "schedule", BOOK);
+		assertThat(person(patient).path("leadStatus").asText()).isEqualTo("APPOINTMENT_SCHEDULED");
+		// A cancelled visit sends the referral back to calling, the lead does not move back
+		UUID appt = jdbc.queryForObject("SELECT id FROM crm_appointments WHERE referral_id = ?", UUID.class, id);
+		ok(patch("/api/v1/crm/appointments/" + appt + "/status"), "{\"status\":\"CANCELLED\",\"reason\":\"Patient asked\"}");
+		assertThat(status(id)).isEqualTo("CONTACTING_PATIENT");
+		assertThat(person(patient).path("leadStatus").asText()).isEqualTo("APPOINTMENT_SCHEDULED");
+
+		step(id, "schedule", BOOK);
+		step(id, "seen", "{}");
+		JsonNode now = person(patient);
+		assertThat(now.path("lifecycleStage").asText()).isEqualTo("PATIENT");
+		assertThat(now.path("leadStatus").asText()).isEqualTo("CONVERTED");
+		assertThat(now.path("convertedAt").isNull()).isFalse();
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_activities WHERE patient_id = ? AND subject LIKE 'Converted to patient%'", Integer.class, patient)).isEqualTo(1);
+
+		// A patient stays a patient, whatever happens to the next referral
+		UUID next = id(incomingFor(patient));
+		step(next, "decline", "{\"reason\":\"Outside our specialty\"}");
+		assertThat(person(patient).path("lifecycleStage").asText()).isEqualTo("PATIENT");
+		assertThat(person(patient).path("leadStatus").asText()).isEqualTo("CONVERTED");
+	}
+
+	@Test
+	void aLeadClosesWithItsLastReferralOnly() throws Exception {
+		JsonNode r = incoming();
+		UUID patient = patientOf(r);
+		UUID second = id(incomingFor(patient));
+		step(id(r), "decline", "{\"reason\":\"Insurance not accepted\"}");
+		assertThat(person(patient).path("leadStatus").asText()).isEqualTo("NEW");
+		step(second, "decline", "{\"reason\":\"Could not reach patient\"}");
+		JsonNode closed = person(patient);
+		assertThat(closed.path("leadStatus").asText()).isEqualTo("LOST");
+		assertThat(closed.path("lostReason").asText()).isEqualTo("Could not reach patient");
+
+		// A booked visit keeps the lead open
+		JsonNode booked = incoming();
+		ok(post("/api/v1/crm/appointments"), """
+				{"patientId":"%s","title":"First visit","appointmentType":"NEW_PATIENT","visitMode":"IN_PERSON","status":"SCHEDULED","startsAt":"%s","durationMinutes":30}
+				""".formatted(patientOf(booked), Instant.now().plus(6, ChronoUnit.DAYS)));
+		step(id(booked), "decline", "{\"reason\":\"Other\"}");
+		assertThat(person(patientOf(booked)).path("leadStatus").asText()).isEqualTo("APPOINTMENT_SCHEDULED");
+
+		// So does another way they found us, and an outgoing referral never touches a lead
+		UUID caller = id(ok(post("/api/v1/crm/patients"), "{\"firstName\":\"Nina\",\"lastName\":\"Caller\",\"phone\":\"5125571234\",\"source\":\"Phone call\"}"));
+		UUID theirs = id(incomingFor(caller));
+		assertThat(ok(get("/api/v1/crm/patients?lifecycle=LEAD&source=Referral"), null)).anySatisfy(x -> assertThat(x.path("id").asText()).isEqualTo(caller.toString()));
+		step(theirs, "decline", "{\"reason\":\"Other\"}");
+		assertThat(person(caller).path("leadStatus").asText()).isEqualTo("NEW");
+		JsonNode out = outgoing("");
+		step(id(out), "cancel", "{\"reason\":\"Created by mistake\"}");
+		assertThat(person(patientOf(out)).path("leadStatus").asText()).isEqualTo("NEW");
+		assertThat(person(patientOf(out)).path("referral").isNull()).isTrue();
+	}
+
 	/* ── reminders, files, security ──────────────────────────────────── */
 
 	@Test

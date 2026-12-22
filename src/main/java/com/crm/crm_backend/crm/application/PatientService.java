@@ -24,6 +24,7 @@ import com.crm.crm_backend.crm.api.dto.PatientDtos.BulkRequest;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.BulkResponse;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.ConvertRequest;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.DuplicateMatch;
+import com.crm.crm_backend.crm.api.dto.PatientDtos.FromReferral;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.ImportRequest;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.ImportResponse;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientRequest;
@@ -35,10 +36,12 @@ import com.crm.crm_backend.crm.domain.LeadStatus;
 import com.crm.crm_backend.crm.domain.Lifecycle;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
+import com.crm.crm_backend.crm.domain.Referral;
 import com.crm.crm_backend.crm.domain.ReferralPartner;
 import com.crm.crm_backend.crm.infrastructure.ActivityRepository;
 import com.crm.crm_backend.crm.infrastructure.OpportunityRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
+import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
@@ -53,6 +56,7 @@ public class PatientService {
 	private final PatientRepository repository;
 	private final ActivityRepository activityRepository;
 	private final OpportunityRepository opportunityRepository;
+	private final ReferralRepository referralRepository;
 	private final TaskService taskService;
 	private final IntegrationService integrationService;
 	private final CrmSupport support;
@@ -65,8 +69,10 @@ public class PatientService {
 			TaskService taskService,
 			IntegrationService integrationService,
 			CrmSupport support,
-			ReferralShares shares
+			ReferralShares shares,
+			ReferralRepository referralRepository
 	) {
+		this.referralRepository = referralRepository;
 		this.shares = shares;
 		this.repository = repository;
 		this.activityRepository = activityRepository;
@@ -101,7 +107,14 @@ public class PatientService {
 				predicates.add(cb.equal(root.get("referralPartnerId"), filter.referralPartnerId()));
 			}
 			if (filter.source() != null && !filter.source().isBlank()) {
-				predicates.add(cb.equal(root.get("source"), filter.source().trim()));
+				Predicate source = cb.equal(root.get("source"), filter.source().trim());
+				if ("Referral".equals(filter.source().trim())) { // also people we knew before somebody referred them
+					var referred = query.subquery(UUID.class);
+					var r = referred.from(Referral.class);
+					referred.select(r.get("patientId")).where(cb.equal(r.get("organizationId"), orgId), cb.equal(r.get("direction"), "INBOUND"));
+					source = cb.or(source, root.get("id").in(referred));
+				}
+				predicates.add(source);
 			}
 			if (filter.followUp() != null) {
 				LocalDate today = LocalDate.now();
@@ -132,7 +145,8 @@ public class PatientService {
 		List<Patient> rows = repository.findAll(spec, PageRequest.of(0, MAX_LIST, Sort.by(Sort.Direction.DESC, "createdAt")))
 				.getContent();
 		Map<UUID, ReferralPartner> partners = support.partners();
-		return rows.stream().map(p -> CrmMapper.patient(p, partners.get(p.getReferralPartnerId()))).toList();
+		Map<UUID, FromReferral> referred = referred(orgId, rows.stream().map(Patient::getId).toList(), partners);
+		return rows.stream().map(p -> CrmMapper.patient(p, partners.get(p.getReferralPartnerId()), referred.get(p.getId()))).toList();
 	}
 
 	@Transactional(readOnly = true)
@@ -491,6 +505,11 @@ public class PatientService {
 
 	/** Moves a lead to APPOINTMENT_SCHEDULED / SHOWED when the visit pipeline advances. */
 	public void advanceForAppointment(UserPrincipal principal, Patient patient, LeadStatus target) {
+		advanceLead(principal, patient, target, null);
+	}
+
+	/** Moves an open lead forward, never back. {@code why}: shown in the history. */
+	void advanceLead(UserPrincipal principal, Patient patient, LeadStatus target, String why) {
 		if (!patient.isLead()) {
 			return;
 		}
@@ -501,15 +520,61 @@ public class PatientService {
 		}
 		patient.setLeadStatus(target);
 		repository.save(patient);
-		support.log(principal, ActivityType.STATUS_CHANGE, patient.getId(), null, null,
-				"Status: " + CrmSupport.humanize(before) + " → " + CrmSupport.humanize(target), null);
+		logLead(principal, patient, "Status: " + CrmSupport.humanize(before) + " → " + CrmSupport.humanize(target), why);
+	}
+
+	/** The referred person came to the visit, so the lead becomes a patient, even one that was closed before. */
+	void leadWasSeen(UserPrincipal principal, Patient patient) {
+		LeadStatus before = patient.getLeadStatus();
+		patient.setLifecycleStage(Lifecycle.PATIENT);
+		patient.setLostReason(null);
+		markConverted(patient);
+		repository.save(patient);
+		logLead(principal, patient, "Converted to patient (was " + CrmSupport.humanize(before) + ")", "The referred patient was seen");
+	}
+
+	/** Closes an open lead as lost, with the reason of its referral. */
+	void closeLead(UserPrincipal principal, Patient patient, String reason, String why) {
+		LeadStatus before = patient.getLeadStatus();
+		if (before == LeadStatus.LOST || before == LeadStatus.NOT_QUALIFIED) {
+			return;
+		}
+		patient.setLeadStatus(LeadStatus.LOST);
+		patient.setLostReason(CrmSupport.truncate(reason, 255));
+		repository.save(patient);
+		logLead(principal, patient, "Status: " + CrmSupport.humanize(before) + " → " + CrmSupport.humanize(LeadStatus.LOST),
+				joinLines(why, reason == null ? null : "Reason: " + reason));
+		afterStatusChange(principal, patient);
+	}
+
+	private void logLead(UserPrincipal principal, Patient patient, String subject, String why) {
+		Activity a = support.log(principal, ActivityType.STATUS_CHANGE, patient.getId(), null, null, subject, why);
+		if (principal == null) {
+			a.setActorName("Utessa");
+			support.save(a);
+		}
 	}
 
 	public PatientResponse toResponse(Patient patient) {
-		ReferralPartner partner = patient.getReferralPartnerId() == null
-				? null
-				: support.partners().get(patient.getReferralPartnerId());
-		return CrmMapper.patient(patient, partner);
+		Map<UUID, ReferralPartner> partners = support.partners();
+		return CrmMapper.patient(patient, partners.get(patient.getReferralPartnerId()),
+				referred(patient.getOrganizationId(), List.of(patient.getId()), partners).get(patient.getId()));
+	}
+
+	/** The newest incoming referral of each person: an open one first. */
+	private Map<UUID, FromReferral> referred(UUID orgId, List<UUID> ids, Map<UUID, ReferralPartner> partners) {
+		Map<UUID, Referral> newest = new LinkedHashMap<>();
+		if (!ids.isEmpty()) {
+			referralRepository.findByOrganizationIdAndDirectionAndPatientIdInOrderByCreatedAtDesc(orgId, "INBOUND", ids)
+					.forEach(r -> newest.merge(r.getPatientId(), r, (a, b) -> !a.isOpen() && b.isOpen() ? b : a));
+		}
+		Map<UUID, FromReferral> result = new LinkedHashMap<>();
+		newest.forEach((patient, r) -> {
+			ReferralPartner partner = r.getReferralPartnerId() == null ? null : partners.get(r.getReferralPartnerId());
+			result.put(patient, new FromReferral(r.getId(), partner != null ? partner.getName()
+					: r.getOfficeName() != null ? r.getOfficeName() : r.getReferringProviderName()));
+		});
+		return result;
 	}
 
 	// ── internals ───────────────────────────────────────────────────────

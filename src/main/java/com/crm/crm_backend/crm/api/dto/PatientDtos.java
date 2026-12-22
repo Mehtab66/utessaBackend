@@ -125,8 +125,13 @@ public final class PatientDtos {
 			String coverageType,
 			String insuranceGroup,
 			String policyHolder,
-			boolean smsReminders
+			boolean smsReminders,
+			/* The incoming referral this person came with. Null: none, or not looked up (call desk, dashboard). */
+			FromReferral referral
 	) {
+	}
+
+	public record FromReferral(UUID id, String from) {
 	}
 
 	public record StatusChangeRequest(

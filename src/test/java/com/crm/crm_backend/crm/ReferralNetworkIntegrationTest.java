@@ -1,6 +1,7 @@
 package com.crm.crm_backend.crm;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
@@ -526,6 +527,8 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(me.path("referralsOnly").asBoolean()).isTrue();
 		assertThat(me.path("entitledModules").toString()).contains("crm");
 		assertThat(me.path("permissions").toString()).contains("referrals").doesNotContain("appointments").doesNotContain("\"calls\"");
+		// The paid pages are named, so the menu can show them with a crown
+		assertThat(me.path("lockedPages").toString()).contains("\"appointments\"", "\"calls\"", "\"crmdash\"").doesNotContain("\"referrals\"", "\"patients\"");
 		ok(owner, get(R), null);
 		ok(owner, get("/api/v1/crm/tasks"), null);
 		for (String paid : List.of("/api/v1/crm/appointments", "/api/v1/crm/phone/faxes", R + "/web-form", "/api/v1/crm/opportunities", "/api/v1/staff")) {
@@ -624,6 +627,47 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		refused(409, b.owner(), post(R + "/" + theirs + "/messages"), "{\"text\":\"x\"}");
 	}
 
+
+	@Test
+	void freeAccountStartsOneTrialAndIsFreeAgainAfterIt() throws Exception {
+		String trial = "/api/v1/billing/trial";
+		String plan = "/api/v1/billing/entitlements";
+		String paid = "/api/v1/crm/appointments";
+		Organization o = practice(30);
+		Cookie owner = memberSession(o.getId(), "OWNER");
+		jdbc.update("UPDATE organizations SET referrals_free = TRUE WHERE id = ?", o.getId());
+		evict(o.getId());
+		// It had its trial at signup
+		assertThat(ok(owner, get(plan), null).path("trialDaysAvailable").asInt(-1)).isZero();
+		refused(409, owner, post(trial), null);
+
+		// A free account starts without one
+		jdbc.update("UPDATE organizations SET trial_ends_at = trial_starts_at WHERE id = ?", o.getId());
+		evict(o.getId());
+		assertThat(ok(owner, get(plan), null).path("trialDaysAvailable").asInt()).isEqualTo(14);
+		refused(402, owner, get(paid), null);
+		refused(403, memberSession(o.getId(), "FRONT"), post(trial), null);
+		JsonNode on = ok(owner, post(trial), null);
+		assertThat(on.path("state").asText()).isEqualTo("TRIAL");
+		assertThat(on.path("trialDaysAvailable").asInt(-1)).isZero();
+		Instant end = Instant.parse(on.path("trialEndsAt").asText());
+		assertThat(end).isBetween(Instant.now().plus(13, ChronoUnit.DAYS), Instant.now().plus(15, ChronoUnit.DAYS));
+		ok(owner, get(paid), null);
+		JsonNode me = ok(owner, get("/api/v1/auth/me"), null);
+		assertThat(me.path("referralsOnly").asBoolean(true)).isFalse();
+		assertThat(me.path("lockedPages")).isEmpty();
+		// Clicking again doesn't make it longer
+		evict(o.getId());
+		assertThat(Instant.parse(ok(owner, post(trial), null).path("trialEndsAt").asText())).isCloseTo(end, within(1, ChronoUnit.SECONDS));
+
+		// Over: free again, and never a second trial
+		jdbc.update("UPDATE organizations SET trial_starts_at = now() - interval '15 days', trial_ends_at = now() - interval '1 day' WHERE id = ?", o.getId());
+		evict(o.getId());
+		assertThat(ok(owner, get(plan), null).path("state").asText()).isEqualTo("FREE");
+		ok(owner, get(R), null);
+		refused(402, owner, get(paid), null);
+		refused(409, owner, post(trial), null);
+	}
 
 	@Test
 	void freeAccountSendsAFewReferralsAMonthAndReceivesWithoutALimit() throws Exception {

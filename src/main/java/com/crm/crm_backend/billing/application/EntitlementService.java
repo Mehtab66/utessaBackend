@@ -80,6 +80,8 @@ public class EntitlementService {
 			boolean everPaid,
 			/** Keeps the referral pages when the plan has no Patient Access. */
 			boolean referralsFree,
+			/** Days of free trial a free account can still start; 0 when it had one or has paid before. */
+			int trialDaysAvailable,
 			Instant computedAt
 	) {
 		public boolean allows(BillingModule module) {
@@ -146,6 +148,22 @@ public class EntitlementService {
 		}
 	}
 
+	/** A free account's one free trial: the same as at signup, without a card. When it ends the account is free again. */
+	public Entitlements startTrial(UUID orgId) {
+		evict(orgId);
+		Entitlements e = forOrganization(orgId);
+		if (e.trialActive()) {
+			return e; // a second click
+		}
+		Instant now = Instant.now();
+		if (e.trialDaysAvailable() == 0
+				|| organizations.startFirstTrial(orgId, now, now.plus(Duration.ofDays(e.trialDaysAvailable()))) == 0) {
+			throw ApiException.conflict("Your practice can't start a free trial. Choose a plan in Billing instead.");
+		}
+		evict(orgId);
+		return forOrganization(orgId);
+	}
+
 	/** 402 unless the practice may use this module right now. */
 	public void requireModule(UUID orgId, BillingModule module) {
 		Entitlements e = forOrganization(orgId);
@@ -191,7 +209,7 @@ public class EntitlementService {
 		Organization org = organizations.findById(orgId).orElse(null);
 		if (org == null) {
 			return new Entitlements(orgId, State.INACTIVE, false, null, false, Set.of(), 0, 0, false, null, false, null,
-					OrganizationSubscription.STATUS_NONE, false, false, now);
+					OrganizationSubscription.STATUS_NONE, false, false, 0, now);
 		}
 		OrganizationSubscription row = subscriptions.findByOrganizationId(orgId).orElse(null);
 		int members = access.billableMembers(orgId);
@@ -262,9 +280,11 @@ public class EntitlementService {
 			maxMembers = org.isReferralsFree() ? freeMaxMembers : 0;
 			accessEnds = null;
 		}
+		boolean everPaid = row != null && row.getPaidBillingStartedAt() != null;
+		boolean hadTrial = org.getTrialEndsAt().isAfter(org.getTrialStartsAt());
+		int trialDays = state == State.FREE && !hadTrial && !everPaid && !hasLiveSubscription ? props.trialDays() : 0;
 		return new Entitlements(orgId, state, trialActive, trialEnd, paidActive, Set.copyOf(modules), maxMembers, members,
-				overdue, graceEnd, cancelScheduled, accessEnds, status,
-				row != null && row.getPaidBillingStartedAt() != null, org.isReferralsFree(), now);
+				overdue, graceEnd, cancelScheduled, accessEnds, status, everPaid, org.isReferralsFree(), trialDays, now);
 	}
 
 	private static Set<String> allModules() {

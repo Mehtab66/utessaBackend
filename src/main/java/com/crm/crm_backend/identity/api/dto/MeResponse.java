@@ -32,6 +32,8 @@ public record MeResponse(
 		/** The practice requires two-step sign-in and this person hasn't set it up: only the setup screen works. */
 		boolean twoStepSetupRequired,
 		/** No paid plan for Patient Access: only its referral pages work. */
-		boolean referralsOnly
+		boolean referralsOnly,
+		/** Pages the role may use but the practice hasn't paid for: shown with a crown and a short preview. */
+		Set<String> lockedPages
 ) {
 }

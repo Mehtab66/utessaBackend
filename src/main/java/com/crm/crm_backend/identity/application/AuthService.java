@@ -316,13 +316,18 @@ public class AuthService {
 				true,
 				Set.of(),
 				false,
-				false
+				false,
+				Set.of()
 		);
 	}
 
 	private MeResponse toOrgMe(User user, Organization org, Membership membership) {
 		String role = membership.getRole().name();
 		String roleKey = PracticeRoles.keyOf(role, membership.getCustomRoleId());
+		Set<String> permissions = rolePermissions.effective(org.getId(), role, membership.getCustomRoleId());
+		Set<String> visible = visiblePages(org, permissions);
+		Set<String> locked = new HashSet<>(permissions);
+		locked.removeAll(visible);
 		return new MeResponse(
 				user.getId(),
 				user.getEmail(),
@@ -336,14 +341,15 @@ public class AuthService {
 				org.getTrialEndsAt(),
 				org.isOnboardingDone(),
 				org.getEnabledServices(),
-				visiblePages(org, rolePermissions.effective(org.getId(), role, membership.getCustomRoleId())),
+				visible,
 				roleKey,
 				practiceRoles.label(org.getId(), roleKey),
 				entitledModules(org),
 				tracksOwnTime(org, role),
 				toursSeen.list(user.getId()),
 				twoStepPolicy.mustSetUp(user.getId(), org.getId()),
-				referralsOnly(org)
+				referralsOnly(org),
+				locked
 		);
 	}
 

@@ -19,6 +19,8 @@ public interface ReferralRepository extends JpaRepository<Referral, UUID> {
 
 	List<Referral> findByOrganizationIdAndPatientIdOrderByReceivedOnDesc(UUID organizationId, UUID patientId);
 
+	List<Referral> findByOrganizationIdAndDirectionAndPatientIdInOrderByCreatedAtDesc(UUID organizationId, String direction, java.util.Collection<UUID> patientIds);
+
 	Optional<Referral> findByIdAndOrganizationId(UUID id, UUID organizationId);
 
 	/** Same, locked until the transaction ends, so two clicks can't take the same step twice. */

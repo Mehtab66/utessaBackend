@@ -94,11 +94,22 @@ public class BillingController {
 	@GetMapping("/entitlements")
 	public com.crm.crm_backend.billing.api.dto.BillingDtos.EntitlementResponse entitlements(
 			@AuthenticationPrincipal UserPrincipal principal) {
-		var e = entitlements.forOrganization(access.requireMember(principal));
+		return answer(entitlements.forOrganization(access.requireMember(principal)));
+	}
+
+	/** Starts the one free trial of a free account (owner and admins, no card). */
+	@PostMapping("/trial")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.EntitlementResponse startTrial(
+			@AuthenticationPrincipal UserPrincipal principal) {
+		return answer(entitlements.startTrial(access.requireBillingAdmin(principal)));
+	}
+
+	private static com.crm.crm_backend.billing.api.dto.BillingDtos.EntitlementResponse answer(
+			com.crm.crm_backend.billing.application.EntitlementService.Entitlements e) {
 		return new com.crm.crm_backend.billing.api.dto.BillingDtos.EntitlementResponse(e.state().name(), e.trialActive(),
 				e.trialEndsAt(), e.paidActive(), e.modules().stream().sorted().toList(), e.maxMembers(), e.members(),
 				e.seatsLeft(), e.paymentOverdue(), e.gracePeriodEndsAt(), e.cancellationScheduled(), e.accessEndsAt(),
-				e.subscriptionStatus());
+				e.subscriptionStatus(), e.trialDaysAvailable());
 	}
 
 	/** Cancel now, or at the end of the period / trial (default). */

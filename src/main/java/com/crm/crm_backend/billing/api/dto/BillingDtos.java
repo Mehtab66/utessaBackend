@@ -206,7 +206,9 @@ public final class BillingDtos {
 			Instant gracePeriodEndsAt,
 			boolean cancellationScheduled,
 			Instant accessEndsAt,
-			String subscriptionStatus
+			String subscriptionStatus,
+			/** Days of free trial a free account can start now; 0 when there is none. */
+			int trialDaysAvailable
 	) {
 	}
 

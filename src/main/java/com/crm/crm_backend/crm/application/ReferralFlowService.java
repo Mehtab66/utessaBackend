@@ -955,7 +955,9 @@ public class ReferralFlowService {
 
 	private void requireFaxLine() {
 		if (!outbox.canSend(support.orgId())) {
-			throw ApiException.conflict("Utessa can't send faxes yet. Connect RingCentral on the Phone page first.");
+			throw ApiException.conflict(entitlements.forOrganization(support.orgId()).referralsOnly()
+					? "Sending faxes from Utessa needs the paid Patient Access plan."
+					: "Utessa can't send faxes yet. Connect RingCentral on the Phone page first.");
 		}
 	}
 
