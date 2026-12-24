@@ -551,7 +551,7 @@ public class TeamService {
 		String practice = organizations.findById(inv.getOrganizationId()).map(Organization::getName).orElse("your practice");
 		mailer.send(inv.getEmail(), practice, actorName(p),
 				practiceRoles.label(inv.getOrganizationId(), PracticeRoles.keyOf(inv.getRole(), inv.getCustomRoleId())),
-				mailer.linkFor(token));
+				mailer.linkFor(inv.getOrganizationId(), token));
 	}
 
 	private InviteResponse toInvite(Invitation i, Instant now) {

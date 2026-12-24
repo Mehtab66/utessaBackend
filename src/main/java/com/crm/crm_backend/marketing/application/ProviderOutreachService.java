@@ -199,7 +199,7 @@ public class ProviderOutreachService {
 			rp = new ReferralPartner();
 			rp.setOrganizationId(org);
 			rp.setName(l.getOrganizationName() != null ? l.getName() + " (" + l.getOrganizationName() + ")" : l.getName());
-			rp.setPartnerType(l.getCredential() == null && l.getOrganizationName() == null ? "CLINIC" : "PHYSICIAN");
+			rp.setPartnerType(l.getCredential() == null && l.getOrganizationName() == null ? "PRACTICE" : "PHYSICIAN");
 			rp.setNpi(l.getNpi());
 			rp.setSpecialty(l.getSpecialty());
 			rp.setContactName(l.getName());

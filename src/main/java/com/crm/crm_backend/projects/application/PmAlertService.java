@@ -18,6 +18,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.util.HtmlUtils;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.projects.api.PmDtos.AlertView;
 import com.crm.crm_backend.projects.api.PmDtos.AlertsView;
 import com.crm.crm_backend.projects.domain.PmAlert;
@@ -43,8 +44,8 @@ public class PmAlertService {
 	@Value("${app.mail.from:info@utessa.com}")
 	private String mailFrom;
 
-	@Value("${app.frontend-url:${billing.frontend-url:http://localhost:5173}}")
-	private String frontendUrl;
+	@Autowired
+	private PracticeAddresses addresses;
 
 	public PmAlertService(PmAlertRepository repo, PmSupport support, @Autowired(required = false) JavaMailSender mail) {
 		this.repo = repo;
@@ -85,6 +86,7 @@ public class PmAlertService {
 		var settings = support.settings(org);
 		boolean email = settings.isEmailAlerts();
 		boolean text = settings.isTextAlerts();
+		String base = email ? addresses.of(org) : null;
 		for (UUID user : new LinkedHashSet<>(users)) {
 			if (user == null || user.equals(actor) || !support.canUse(org, user)) {
 				continue;
@@ -102,7 +104,7 @@ public class PmAlertService {
 			t.setRefKey(a.refKey());
 			repo.save(t);
 			if (email) {
-				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a)));
+				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a, base)));
 			}
 			if (text) {
 				support.phone(user).ifPresent(phone -> afterCommit(() -> sendSms(phone, a)));
@@ -130,13 +132,13 @@ public class PmAlertService {
 		}
 	}
 
-	private void sendEmail(String to, Alert a) {
+	private void sendEmail(String to, Alert a, String base) {
 		if (mail == null) {
 			log.info("[DEV] Projects alert for {}: {}", to, a.title());
 			return;
 		}
 		try {
-			String link = a.link() == null ? frontendUrl : frontendUrl.replaceAll("/+$", "") + a.link();
+			String link = a.link() == null ? base : base + a.link();
 			MimeMessage message = mail.createMimeMessage();
 			MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 			helper.setFrom(mailFrom, "Utessa Projects");
@@ -150,7 +152,7 @@ public class PmAlertService {
 					  <div style="max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 5px; padding: 28px; border: 1px solid #e5e7eb;">
 					    <h2 style="color: #0f172a; margin-top: 0; font-size: 18px;">%s</h2>
 					    <p style="color: #475569; font-size: 14px; line-height: 1.5;">%s</p>
-					    <p style="margin: 24px 0 0;"><a href="%s" style="background: #1E8E94; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 5px; font-weight: 600; display: inline-block;">Open the task</a></p>
+					    <p style="margin: 24px 0 0;"><a href="%s" style="background: #03767E; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 5px; font-weight: 600; display: inline-block;">Open the task</a></p>
 					  </div>
 					</body></html>
 					""".formatted(HtmlUtils.htmlEscape(a.title()), HtmlUtils.htmlEscape(body), HtmlUtils.htmlEscape(link));

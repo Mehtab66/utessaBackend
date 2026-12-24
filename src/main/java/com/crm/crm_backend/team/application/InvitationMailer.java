@@ -1,5 +1,8 @@
 package com.crm.crm_backend.team.application;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
+import java.util.UUID;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,15 +25,15 @@ public class InvitationMailer {
 	@Value("${app.mail.from:info@utessa.com}")
 	private String mailFrom;
 
-	@Value("${app.frontend-url:${billing.frontend-url:http://localhost:5173}}")
-	private String frontendUrl;
+	@Autowired
+	private PracticeAddresses addresses;
 
 	public InvitationMailer(@Autowired(required = false) JavaMailSender mailSender) {
 		this.mailSender = mailSender;
 	}
 
-	public String linkFor(String token) {
-		return frontendUrl.replaceAll("/+$", "") + "/invite/" + token;
+	public String linkFor(UUID orgId, String token) {
+		return addresses.of(orgId) + "/invite/" + token;
 	}
 
 	public void send(String toEmail, String practiceName, String inviterName, String roleLabel, String link) {
@@ -58,7 +61,7 @@ public class InvitationMailer {
 					    <h2 style="color: #0f172a; margin-top: 0; font-size: 20px;">Join %s on Utessa</h2>
 					    <p style="color: #475569; font-size: 14px; line-height: 1.5;">%s invited you to join as <b>%s</b>.</p>
 					    <p style="text-align: center; margin: 28px 0;">
-					      <a href="%s" style="background: #1E8E94; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 5px; font-weight: 600; display: inline-block;">Accept invite</a>
+					      <a href="%s" style="background: #03767E; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 5px; font-weight: 600; display: inline-block;">Accept invite</a>
 					    </p>
 					    <p style="color: #64748b; font-size: 13px; line-height: 1.5;">This link works for 7 days. If you weren't expecting it, you can ignore this email.</p>
 					    <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;">

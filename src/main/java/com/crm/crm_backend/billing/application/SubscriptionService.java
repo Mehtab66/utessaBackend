@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.CheckoutResponse;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.CheckoutStatusResponse;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.CreateSubscriptionRequest;
@@ -47,6 +48,8 @@ public class SubscriptionService {
 	private final PricingCatalog catalog;
 	private final StripeGateway gateway;
 	private final StripeProperties props;
+	@org.springframework.beans.factory.annotation.Autowired
+	private PracticeAddresses addresses;
 	private final IdempotencyService idempotency;
 	private final BillingCustomerService customers;
 	private final SubscriptionSyncService sync;
@@ -88,7 +91,7 @@ public class SubscriptionService {
 					closePreviousCheckout(orgId, ctx);
 
 					Organization org = access.organization(orgId);
-					String base = props.frontendUrl().replaceAll("/+$", "");
+					String base = addresses.returnTo(orgId);
 
 					// No trial on the subscription: buying ends the free trial and the first period is
 					// charged now, so the practice becomes a paying customer as soon as checkout succeeds.

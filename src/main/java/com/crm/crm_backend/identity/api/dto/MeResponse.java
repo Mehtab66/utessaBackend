@@ -34,6 +34,8 @@ public record MeResponse(
 		/** No paid plan for Patient Access: only its referral pages work. */
 		boolean referralsOnly,
 		/** Pages the role may use but the practice hasn't paid for: shown with a crown and a short preview. */
-		Set<String> lockedPages
+		Set<String> lockedPages,
+		/** The practice's short name, used in its web address; null for platform staff. Only a label, never an access check. */
+		String organizationSlug
 ) {
 }

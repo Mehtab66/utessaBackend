@@ -17,6 +17,7 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.organization.domain.Organization;
 
@@ -35,6 +36,8 @@ public class BillingEmailNotifier {
 	private final BillingAccess access;
 	private final JavaMailSender mail;
 	private final StripeProperties props;
+	@org.springframework.beans.factory.annotation.Autowired
+	private PracticeAddresses addresses;
 	private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
 		Thread t = new Thread(r, "billing-mail");
 		t.setDaemon(true);
@@ -82,7 +85,7 @@ public class BillingEmailNotifier {
 
 	/** [subject, body] */
 	String[] content(BillingNotification n, String practice) {
-		String billing = props.frontendUrl().replaceAll("/+$", "") + "/app/billing";
+		String billing = addresses.of(n.organizationId()) + "/app/billing";
 		String date = n.date() == null ? "" : DATE.format(n.date());
 		String money = n.amount() == null ? "" : format(n.amount(), n.currency());
 		return switch (n.type()) {

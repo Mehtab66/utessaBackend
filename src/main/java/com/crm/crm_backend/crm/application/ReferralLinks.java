@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.HtmlUtils;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.crm.api.dto.NetworkDtos.WaitingReferral;
 import com.crm.crm_backend.crm.api.dto.ReferralDtos.LinkInfo;
 import com.crm.crm_backend.identity.application.PasswordResetService;
@@ -86,6 +87,8 @@ public class ReferralLinks {
 	private final TransactionTemplate ownTx;
 	private final String mailFrom;
 	private final String baseUrl;
+	@Autowired
+	private PracticeAddresses addresses;
 
 	public ReferralLinks(JdbcTemplate jdbc, TokenCipher cipher, PracticeLetterhead letterheads, @Autowired(required = false) JavaMailSender mail,
 			PlatformTransactionManager tm, @Value("${app.mail.from:}") String mailFrom,
@@ -378,10 +381,11 @@ public class ReferralLinks {
 	}
 
 	/** A notice to a practice that uses Utessa, once the change is saved. It opens a page that needs a sign-in. */
-	public void noticeLater(String to, String subject, String text, String button, String path) {
+	public void noticeLater(UUID orgId, String to, String subject, String text, String button, String path) {
+		String address = addresses.of(orgId);
 		Runnable r = () -> {
 			try {
-				send(null, to, subject, text, button, baseUrl + path, null);
+				send(null, to, subject, text, button, address + path, null);
 			} catch (Exception ex) {
 				log.warn("Notice email failed: {}", ex.getMessage());
 			}
@@ -431,7 +435,7 @@ public class ReferralLinks {
 						+ "Not expecting this? Call " + practice.name() + (practice.phone() == null ? "" : " at " + practice.phone()) + " before you open it.";
 		String main = code != null
 				? "<p style=\"margin: 24px 0; font-size: 28px; letter-spacing: 6px; font-weight: 600; color: #0f172a;\">" + code + "</p>"
-				: "<p style=\"margin: 24px 0;\"><a href=\"" + HtmlUtils.htmlEscape(url) + "\" style=\"background: #1E8E94; color: #ffffff; text-decoration: none; "
+				: "<p style=\"margin: 24px 0;\"><a href=\"" + HtmlUtils.htmlEscape(url) + "\" style=\"background: #03767E; color: #ffffff; text-decoration: none; "
 						+ "padding: 12px 22px; border-radius: 5px; font-weight: 600; display: inline-block;\">" + HtmlUtils.htmlEscape(button) + "</a></p>";
 		String html = """
 				<!DOCTYPE html>

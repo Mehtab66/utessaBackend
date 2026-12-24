@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.CardResponse;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodResponse;
 import com.crm.crm_backend.billing.api.dto.BillingDtos.SetupSessionResponse;
@@ -36,6 +37,8 @@ public class PaymentMethodService {
 
 	private final StripeGateway gateway;
 	private final StripeProperties props;
+	@org.springframework.beans.factory.annotation.Autowired
+	private PracticeAddresses addresses;
 	private final BillingAccess access;
 	private final OrganizationSubscriptionRepository subscriptions;
 
@@ -66,7 +69,7 @@ public class PaymentMethodService {
 		String customerId = subscriptions.findByOrganizationId(orgId)
 				.map(OrganizationSubscription::getStripeCustomerId)
 				.orElseThrow(() -> ApiException.badRequest("Choose a plan first — the card is added at checkout."));
-		String base = props.frontendUrl().replaceAll("/+$", "");
+		String base = addresses.returnTo(orgId);
 		SessionCreateParams params = SessionCreateParams.builder()
 				.setMode(SessionCreateParams.Mode.SETUP)
 				.setCustomer(customerId)

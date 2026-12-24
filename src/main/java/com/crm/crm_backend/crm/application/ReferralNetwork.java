@@ -176,7 +176,7 @@ public class ReferralNetwork {
 			message(r, share(r), support.actorName(principal), note);
 		}
 		Referral saved = referrals.move(principal, r, ReferralStatus.DELIVERED, "STAFF", "Referral sent in Utessa to " + there.displayName(), null);
-		links.noticeLater(there.notifyEmail(), "New referral from " + here.displayName(), here.displayName()
+		links.noticeLater(there.orgId(), there.notifyEmail(), "New referral from " + here.displayName(), here.displayName()
 				+ " sent your practice a patient referral. Sign in to accept it, decline it or ask for information.", "Open Utessa", page(share(r).receiverReferral()));
 		return saved;
 	}
@@ -631,7 +631,7 @@ public class ReferralNetwork {
 	/** An email that says something happened, never about whom. */
 	private void notice(Practice to, String subject, String text, UUID referralId) {
 		if (to != null) {
-			links.noticeLater(to.notifyEmail(), subject, text, "Open Utessa", page(referralId));
+			links.noticeLater(to.orgId(), to.notifyEmail(), subject, text, "Open Utessa", page(referralId));
 		}
 	}
 

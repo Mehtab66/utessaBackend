@@ -21,8 +21,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.util.HtmlUtils;
 
+import com.crm.crm_backend.crm.application.ConnectReturnPage;
 import com.crm.crm_backend.calendar.api.CalendarDtos.AuthorizeResponse;
 import com.crm.crm_backend.calendar.api.CalendarDtos.CalendarAlert;
 import com.crm.crm_backend.calendar.api.CalendarDtos.AppointmentMeetingRequest;
@@ -58,7 +58,6 @@ import com.crm.crm_backend.calendar.application.GoogleCalendarService;
 import com.crm.crm_backend.calendar.application.GoogleCalendarService.CallbackResult;
 import com.crm.crm_backend.calendar.application.GoogleConfig;
 import com.crm.crm_backend.shared.security.UserPrincipal;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.validation.Valid;
 
@@ -79,12 +78,13 @@ public class CalendarController {
 	private final MeetingNotesService meetingNotes;
 	private final MicrosoftMeetingService microsoftMeetings;
 	private final com.crm.crm_backend.calendar.application.ZoomService zoom;
-	private final ObjectMapper json = new ObjectMapper();
+	private final ConnectReturnPage returnPage;
 
 	public CalendarController(GoogleCalendarService google, CalendarSettingsService settings, CalendarEventService events,
 			GoogleMeetingService meetings, GoogleConfig config, GooglePushService push, CalendarHealthService health,
 			CrmMeetingService crmMeetings, TeamMeetingService teamMeetings, MeetingNotesService meetingNotes,
-			MicrosoftMeetingService microsoftMeetings, com.crm.crm_backend.calendar.application.ZoomService zoom) {
+			MicrosoftMeetingService microsoftMeetings, com.crm.crm_backend.calendar.application.ZoomService zoom,
+			ConnectReturnPage returnPage) {
 		this.zoom = zoom;
 		this.microsoftMeetings = microsoftMeetings;
 		this.meetingNotes = meetingNotes;
@@ -97,6 +97,7 @@ public class CalendarController {
 		this.settings = settings;
 		this.events = events;
 		this.config = config;
+		this.returnPage = returnPage;
 	}
 
 	@GetMapping("/google/status")
@@ -122,23 +123,7 @@ public class CalendarController {
 			@RequestParam(required = false) String error
 	) throws Exception {
 		CallbackResult result = google.handleCallback(code, state, error);
-		String payload = json.writeValueAsString(Map.of("type", "utessa-google", "ok", result.ok(), "message", result.message()));
-		String origin = json.writeValueAsString(config.frontendUrl());
-		String page = """
-				<!doctype html><html><head><meta charset="utf-8"><title>Google Calendar</title>
-				<meta name="viewport" content="width=device-width,initial-scale=1"></head>
-				<body style="font-family:system-ui,sans-serif;padding:32px;color:#1B1F4B">
-				<h1 style="font-size:18px">%s</h1><p style="color:#555">You can close this window.</p>
-				<script>
-				(function(){var p=%s;try{if(window.opener&&!window.opener.closed){window.opener.postMessage(p,%s);}}catch(e){}
-				setTimeout(function(){window.close();},%d);})();
-				</script></body></html>
-				""".formatted(HtmlUtils.htmlEscape(result.message()), payload, origin, result.ok() ? 600 : 6000);
-		return ResponseEntity.ok()
-				.header("Cache-Control", "no-store")
-				.header("Referrer-Policy", "no-referrer")
-				.header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
-				.body(page);
+		return returnPage.show("Google Calendar", "utessa-google", result.ok(), result.message(), state, config.frontendUrl());
 	}
 
 	@PostMapping("/google/disconnect")

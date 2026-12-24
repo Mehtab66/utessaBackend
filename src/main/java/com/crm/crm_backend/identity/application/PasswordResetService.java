@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.util.HtmlUtils;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
@@ -59,8 +60,8 @@ public class PasswordResetService {
 	@Value("${app.mail.from:info@utessa.com}")
 	private String mailFrom;
 
-	@Value("${app.frontend-url:${billing.frontend-url:http://localhost:5173}}")
-	private String frontendUrl;
+	@Autowired
+	private PracticeAddresses addresses;
 
 	private final SessionService sessions;
 	private final LoginLimiter limiter;
@@ -97,7 +98,7 @@ public class PasswordResetService {
 		String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
 		jdbc.update("INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)",
 				UUID.randomUUID(), user.getId(), hash(token), Timestamp.from(Instant.now().plus(TTL)));
-		String link = frontendUrl.replaceAll("/+$", "") + "/reset-password?token=" + token;
+		String link = addresses.ofUser(user.getId()) + "/reset-password?token=" + token;
 		String to = user.getEmail();
 		String name = user.getFullName();
 		afterCommit(() -> send(to, name, link));
@@ -191,7 +192,7 @@ public class PasswordResetService {
 					    <h2 style="color: #0f172a; margin-top: 0; font-size: 20px;">Reset your password</h2>
 					    <p style="color: #475569; font-size: 14px; line-height: 1.5;">%s</p>
 					    <p style="color: #475569; font-size: 14px; line-height: 1.5;">We got a request to reset the password for your Utessa account. Click the button to choose a new one.</p>
-					    <p style="margin: 24px 0;"><a href="%s" style="background: #1E8E94; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 5px; font-weight: 600; display: inline-block;">Choose a new password</a></p>
+					    <p style="margin: 24px 0;"><a href="%s" style="background: #03767E; color: #ffffff; text-decoration: none; padding: 12px 22px; border-radius: 5px; font-weight: 600; display: inline-block;">Choose a new password</a></p>
 					    <p style="color: #64748b; font-size: 13px; line-height: 1.5;">The link works once and expires in 30 minutes. If you did not ask for this, you can ignore this email; your password stays the same.</p>
 					  </div>
 					</body></html>

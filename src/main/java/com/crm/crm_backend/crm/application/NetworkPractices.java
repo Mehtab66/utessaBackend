@@ -414,7 +414,7 @@ public class NetworkPractices {
 			jdbc.update("UPDATE organizations SET referrals_free = TRUE WHERE id = ?", orgId);
 			event(orgId, "VERIFIED", "Code confirmed by phone", support.actorName(admin));
 			events.publishEvent(new PracticeVerified(orgId));
-			links.noticeLater(r.email(), r.name() + " can now exchange referrals in Utessa",
+			links.noticeLater(orgId, r.email(), r.name() + " can now exchange referrals in Utessa",
 					"We checked your practice. You can now send referrals to other practices in Utessa and receive theirs.", "Open Utessa", "/app/crm/referrals");
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override

@@ -2,6 +2,7 @@ package com.crm.crm_backend.projects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -77,7 +78,7 @@ class ProjectInvitesAndPasswordResetIntegrationTest extends BillingIntegrationTe
 
 	@BeforeEach
 	void setUp() {
-		when(mailer.linkFor(anyString())).thenAnswer(inv -> "http://localhost:5173/invite/" + inv.getArgument(0));
+		when(mailer.linkFor(any(), anyString())).thenAnswer(inv -> "http://localhost:5173/invite/" + inv.getArgument(1));
 		org = practice(1).getId();
 		owner = person(org, "OWNER", "secret-pass-1");
 		staff = person(org, "FRONT", "secret-pass-1");

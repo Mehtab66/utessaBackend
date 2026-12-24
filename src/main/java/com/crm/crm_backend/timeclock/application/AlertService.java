@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.util.HtmlUtils;
 
+import com.crm.crm_backend.organization.application.PracticeAddresses;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.AlertView;
@@ -44,8 +45,8 @@ public class AlertService {
 	@Value("${app.mail.from:info@utessa.com}")
 	private String mailFrom;
 
-	@Value("${app.frontend-url:${billing.frontend-url:http://localhost:5173}}")
-	private String frontendUrl;
+	@Autowired
+	private PracticeAddresses addresses;
 
 	public AlertService(TcAlertRepository repo, TcSupport support, @Autowired(required = false) JavaMailSender mail) {
 		this.repo = repo;
@@ -77,6 +78,7 @@ public class AlertService {
 
 	public void notifyAll(UUID org, Collection<UUID> users, Alert a) {
 		boolean email = support.settings(org).isEmailAlerts();
+		String base = email ? addresses.of(org) : null;
 		for (UUID user : new LinkedHashSet<>(users)) {
 			if (a.refKey() != null && repo.existsByOrganizationIdAndUserIdAndRefKey(org, user, a.refKey())) {
 				continue;
@@ -91,7 +93,7 @@ public class AlertService {
 			t.setRefKey(a.refKey());
 			repo.save(t);
 			if (email) {
-				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a)));
+				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a, base)));
 			}
 		}
 	}
@@ -109,13 +111,13 @@ public class AlertService {
 		}
 	}
 
-	private void sendEmail(String to, Alert a) {
+	private void sendEmail(String to, Alert a, String base) {
 		if (mail == null) {
 			log.info("[DEV] Time Clock alert for {}: {}", to, a.title());
 			return;
 		}
 		try {
-			String link = a.link() == null ? frontendUrl : frontendUrl.replaceAll("/+$", "") + a.link();
+			String link = a.link() == null ? base : base + a.link();
 			MimeMessage message = mail.createMimeMessage();
 			MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
 			helper.setFrom(mailFrom, "Utessa Time Clock");
@@ -129,7 +131,7 @@ public class AlertService {
 					  <div style="max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 5px; padding: 28px; border: 1px solid #e5e7eb;">
 					    <h2 style="color: #0f172a; margin-top: 0; font-size: 18px;">%s</h2>
 					    <p style="color: #475569; font-size: 14px; line-height: 1.5;">%s</p>
-					    <p style="margin: 24px 0 0;"><a href="%s" style="background: #1E8E94; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 5px; font-weight: 600; display: inline-block;">Open Time Clock</a></p>
+					    <p style="margin: 24px 0 0;"><a href="%s" style="background: #03767E; color: #ffffff; text-decoration: none; padding: 10px 20px; border-radius: 5px; font-weight: 600; display: inline-block;">Open Time Clock</a></p>
 					  </div>
 					</body></html>
 					""".formatted(HtmlUtils.htmlEscape(a.title()), HtmlUtils.htmlEscape(body), HtmlUtils.htmlEscape(link));

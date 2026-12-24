@@ -317,7 +317,8 @@ public class AuthService {
 				Set.of(),
 				false,
 				false,
-				Set.of()
+				Set.of(),
+				null
 		);
 	}
 
@@ -349,7 +350,8 @@ public class AuthService {
 				toursSeen.list(user.getId()),
 				twoStepPolicy.mustSetUp(user.getId(), org.getId()),
 				referralsOnly(org),
-				locked
+				locked,
+				org.getSlug()
 		);
 	}
 

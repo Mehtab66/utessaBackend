@@ -82,7 +82,7 @@ public class VerificationService {
 				    <h2 style="color: #0f172a; margin-top: 0; font-size: 20px;">Verify your email</h2>
 				    <p style="color: #475569; font-size: 14px; line-height: 1.5;">Welcome to Utessa. Please enter the following 6-digit verification code to complete your signup:</p>
 				    <div style="text-align: center; margin: 28px 0;">
-				      <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0A7A82; background: #F0F9F8; padding: 14px 28px; border-radius: 5px; display: inline-block; font-family: monospace;">
+				      <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #03767E; background: #F0F9F8; padding: 14px 28px; border-radius: 5px; display: inline-block; font-family: monospace;">
 				        """ + code + """
 				      </span>
 				    </div>

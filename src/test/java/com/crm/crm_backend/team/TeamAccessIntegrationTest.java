@@ -68,7 +68,7 @@ class TeamAccessIntegrationTest extends BillingIntegrationTestBase {
 
 	@BeforeEach
 	void setUp() {
-		when(mailer.linkFor(anyString())).thenAnswer(inv -> "http://localhost:5173/invite/" + inv.getArgument(0));
+		when(mailer.linkFor(any(), anyString())).thenAnswer(inv -> "http://localhost:5173/invite/" + inv.getArgument(1));
 		org = practice(1).getId();
 		owner = memberSession(org, "OWNER");
 	}
