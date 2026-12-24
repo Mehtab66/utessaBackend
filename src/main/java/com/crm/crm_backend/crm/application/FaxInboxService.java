@@ -60,14 +60,16 @@ public class FaxInboxService {
 	private final PracticeLetterhead letterheads;
 	private final FaxOutbox outbox;
 	private final FaxReader reader;
+	private final FaxAiRetry retry;
 	private final CrmSupport support;
 	private final JdbcTemplate jdbc;
 	private final FileGuard guard;
 
 	public FaxInboxService(FaxRepository faxes, ReferralRepository referrals, ReferralPartnerRepository partners, ReferralFlowService flow,
-			PhoneService phone, ReferralPdf pdf, PracticeLetterhead letterheads, FaxOutbox outbox, FaxReader reader, CrmSupport support,
+			PhoneService phone, ReferralPdf pdf, PracticeLetterhead letterheads, FaxOutbox outbox, FaxReader reader, FaxAiRetry retry, CrmSupport support,
 			JdbcTemplate jdbc, FileGuard guard) {
 		this.guard = guard;
+		this.retry = retry;
 		this.faxes = faxes;
 		this.referrals = referrals;
 		this.partners = partners;
@@ -356,7 +358,10 @@ public class FaxInboxService {
 
 	// ── AI reading (optional) ───────────────────────────────────────────
 
-	/** Not in a transaction: the AI can take a minute. Nothing it says is saved. */
+	/**
+	 * Not in a transaction: the AI can take a minute. The answer is not saved. When the AI fails, {@link FaxAiRetry}
+	 * tries again by itself.
+	 */
 	public FaxReading read(UserPrincipal principal, UUID id) {
 		support.require(principal, "referrals");
 		UUID org = support.orgId();
@@ -366,7 +371,29 @@ public class FaxInboxService {
 			throw ApiException.badRequest("This fax has no document.");
 		}
 		byte[] pages = pdf.toPdf(f.getFileData(), f.getContentType());
-		FaxReading read = reader.read(org, pages, pdf.pages(pages));
+		int count = pdf.pages(pages);
+		FaxReader.checkLength(pages, count);
+		boolean ready = reader.ready(org);
+		FaxReading read;
+		try {
+			read = reader.read(org, pages, count);
+		} catch (ApiException ex) {
+			if (ready && retry.later(org, id)) {
+				throw ApiException.badRequest("AI could not read this fax. Utessa tries again by itself in about 10 minutes, or fill in the details yourself.");
+			}
+			throw ex;
+		}
+		retry.forget(org, id);
+		return linked(principal, id, read);
+	}
+
+	/** What the AI read later by itself. Kept, encrypted, until the fax is sorted. */
+	public FaxReading reading(UserPrincipal principal, UUID id) {
+		support.require(principal, "referrals");
+		return linked(principal, id, retry.reading(support.orgId(), id).orElseThrow(() -> ApiException.notFound("There is no AI reading of this fax.")));
+	}
+
+	private FaxReading linked(UserPrincipal principal, UUID id, FaxReading read) {
 		if (read.reference() == null) {
 			return read;
 		}

@@ -5,8 +5,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /**
  * Looks for Google Meet transcripts of meetings that asked for AI notes (first 5 minutes after the end, then every
@@ -30,7 +32,8 @@ public class MeetingNotesJob {
 		this.enabled = enabled;
 	}
 
-	@Scheduled(initialDelayString = "60000", fixedDelayString = "${google.notes-tick-ms:300000}")
+	@ScheduledJob(key = "meeting-notes", name = "Meeting notes", group = "Calendar and email", every = "${google.notes-tick-ms:300000}",
+			about = "Prepares AI meeting notes and removes transcripts past their keep date.")
 	public void run() {
 		if (!enabled || !running.compareAndSet(false, true)) {
 			return;
@@ -48,12 +51,15 @@ public class MeetingNotesJob {
 			notes.due().stream().limit(BATCH).forEach(id -> {
 				try {
 					notes.process(id, false);
+					JobRun.ok(1);
 				} catch (RuntimeException ex) {
+					JobRun.problem(null, ex);
 					log.warn("AI meeting notes check failed for event {}: {}", id, ex.toString());
 				}
 			});
 		}
 		int cleared = notes.clearExpiredTranscripts();
+		JobRun.ok(cleared);
 		if (cleared > 0) {
 			log.info("Removed {} meeting transcripts past their keep date", cleared);
 		}

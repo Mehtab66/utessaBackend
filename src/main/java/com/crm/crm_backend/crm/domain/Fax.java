@@ -72,6 +72,10 @@ public class Fax extends CrmAuditedEntity {
 	@Column(name = "form_data", columnDefinition = "bytea")
 	private byte[] formData;
 
+	/** Written only by FaxAiRetry. */
+	@Column(name = "ai_status", insertable = false, updatable = false)
+	private String aiStatus;
+
 	public boolean isWebForm() {
 		return "WEB_FORM".equals(source);
 	}

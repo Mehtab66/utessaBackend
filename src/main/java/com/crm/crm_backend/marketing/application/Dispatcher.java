@@ -179,7 +179,8 @@ public class Dispatcher {
 				continue;
 			}
 			MktSettings s = support.settings(org);
-			String reason = consent.gate(org, List.of(p.getId())).reason(p, send.getChannel(), send.getPurpose());
+			String reason = !support.moduleOn(org) ? "Marketing is not part of the plan"
+					: consent.gate(org, List.of(p.getId())).reason(p, send.getChannel(), send.getPurpose());
 			if (reason != null) {
 				send.setStatus("SKIPPED");
 				send.setSkipReason(MktSupport.truncate(reason, 250));

@@ -111,6 +111,9 @@ public class PmAutoService {
 		if (existing.isPresent()) {
 			return existing.get().getId();
 		}
+		if (tasks.madeBefore(org, source)) {
+			return null;
+		}
 		PmProject pr = projects.findById(settings.getAutoProjectId()).orElse(null);
 		if (pr == null || !org.equals(pr.getOrganizationId()) || pr.isArchived()) {
 			return null;

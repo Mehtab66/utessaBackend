@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
 import com.crm.crm_backend.marketing.api.dto.MktDtos.AutomationBody;
 import com.crm.crm_backend.marketing.api.dto.MktDtos.AutomationPreview;
 import com.crm.crm_backend.marketing.api.dto.MktDtos.AutomationRunView;
@@ -245,9 +246,13 @@ public class AutomationService {
 	public int runAll(Instant now) {
 		int sent = 0;
 		for (MktAutomation a : automations.findByActiveTrue()) {
+			if (!support.moduleOn(a.getOrganizationId())) {
+				continue;
+			}
 			try {
 				sent += (int) run(a, now).sent();
 			} catch (RuntimeException e) {
+				JobRun.problem(a.getOrganizationId(), e);
 				log.warn("Automation {} failed: {}", a.getId(), e.getMessage());
 			}
 		}

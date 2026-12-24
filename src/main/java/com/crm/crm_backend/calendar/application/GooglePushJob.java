@@ -9,11 +9,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.calendar.domain.CalCalendar;
 import com.crm.crm_backend.calendar.infrastructure.CalCalendarRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /**
  * Push side of the Google sync: every few seconds, syncs calendars that Google said have changed; every 15 minutes,
@@ -43,7 +44,8 @@ public class GooglePushJob {
 		this.enabled = enabled;
 	}
 
-	@Scheduled(initialDelayString = "20000", fixedDelayString = "${google.push-tick-ms:5000}")
+	@ScheduledJob(key = "google-changes", name = "Google changes", group = "Calendar and email", every = "${google.push-tick-ms:5000}",
+			about = "Updates a calendar as soon as Google reports a change.")
 	public void syncRequested() {
 		if (!enabled || !config.isConfigured() || !syncing.compareAndSet(false, true)) {
 			return;
@@ -76,25 +78,30 @@ public class GooglePushJob {
 					calendars.requestSync(id, Instant.now());
 				} else {
 					done++;
+					JobRun.ok(1);
 				}
 			} catch (RuntimeException ex) {
+				JobRun.problem(null, ex);
 				log.warn("Google push sync failed for calendar {}: {}", id, ex.toString());
 			}
 		}
 		return done;
 	}
 
-	@Scheduled(initialDelayString = "60000", fixedDelayString = "${google.push-renew-ms:900000}")
+	@ScheduledJob(key = "google-notices-renew", name = "Google notice renewal", group = "Calendar and email", every = "${google.push-renew-ms:900000}",
+			about = "Keeps Google reporting changes.")
 	public void renew() {
 		if (!enabled || !config.isConfigured() || !renewing.compareAndSet(false, true)) {
 			return;
 		}
 		try {
 			int opened = push.renewDue(Instant.now());
+			JobRun.ok(opened);
 			if (opened > 0) {
 				log.info("Google push: {} channel(s) opened or renewed", opened);
 			}
 		} catch (RuntimeException ex) {
+			JobRun.failed(ex);
 			log.warn("Google push renewal failed: {}", ex.toString());
 		} finally {
 			renewing.set(false);
@@ -102,9 +109,10 @@ public class GooglePushJob {
 	}
 
 	/** Daily: notices are only needed for a short while (repeats arrive within minutes). */
-	@Scheduled(cron = "${google.push-prune-cron:0 25 4 * * *}")
+	@ScheduledJob(key = "google-notices-cleanup", name = "Google notice clean-up", group = "Calendar and email", cron = "${google.push-prune-cron:0 25 4 * * *}",
+			about = "Removes notices older than 7 days.")
 	public void prune() {
-		jdbc.update("delete from cal_push_notifications where received_at < ?",
-				java.sql.Timestamp.from(Instant.now().minus(Duration.ofDays(7))));
+		JobRun.ok(jdbc.update("delete from cal_push_notifications where received_at < ?",
+				java.sql.Timestamp.from(Instant.now().minus(Duration.ofDays(7)))));
 	}
 }

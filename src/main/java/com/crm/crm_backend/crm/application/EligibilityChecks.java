@@ -9,12 +9,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -40,6 +40,8 @@ import com.crm.crm_backend.crm.domain.Referral;
 import com.crm.crm_backend.crm.domain.ReferralStatus;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.shared.tenant.TenantContext;
@@ -79,6 +81,8 @@ public class EligibilityChecks {
 		t.setDaemon(true);
 		return t;
 	});
+
+	private final AtomicReference<RuntimeException> stopped = new AtomicReference<>();
 
 	@Value("${eligibility.job-enabled:true}")
 	private boolean jobEnabled;
@@ -254,8 +258,10 @@ public class EligibilityChecks {
 				queueOrExplain(org, referralId, reason, a);
 				return null;
 			}));
+			JobRun.ok(1);
 			start();
 		} catch (RuntimeException ex) {
+			JobRun.problem(org, ex);
 			log.warn("Automatic insurance check for referral {} was not started: {}", referralId, ex.getClass().getSimpleName());
 		}
 	}
@@ -294,13 +300,20 @@ public class EligibilityChecks {
 		}
 	}
 
-	@Scheduled(initialDelayString = "20000", fixedDelayString = "${eligibility.interval-ms:30000}")
-	void scheduled() {
+	@ScheduledJob(key = "insurance-checks", name = "Insurance checks", group = "Patient Access", every = "${eligibility.interval-ms:30000}",
+			about = "Asks insurers about coverage, and asks again when they do not answer.")
+	public void scheduled() {
+		// The answers come on other threads, so a queue that stopped is reported with the next run
+		RuntimeException ex = stopped.getAndSet(null);
+		if (ex != null) {
+			JobRun.failed(ex);
+		}
 		start();
 	}
 
-	@Scheduled(initialDelayString = "120000", fixedDelayString = "${eligibility.visits-interval-ms:3600000}")
-	void scheduledVisits() {
+	@ScheduledJob(key = "insurance-before-visits", name = "Insurance checks before visits", group = "Patient Access", every = "${eligibility.visits-interval-ms:3600000}",
+			about = "Starts a check for booked visits in the next 2 days.")
+	public void scheduledVisits() {
 		if (jobEnabled) {
 			beforeVisits();
 		}
@@ -319,6 +332,7 @@ public class EligibilityChecks {
 				run(id);
 			}
 		} catch (RuntimeException ex) {
+			stopped.set(ex);
 			log.warn("Insurance check queue stopped: {}", ex.getClass().getSimpleName(), ex);
 		}
 	}

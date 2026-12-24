@@ -40,11 +40,19 @@ public class MktSupport {
 	private final MktSettingsRepository settingsRepo;
 	private final MktAuditRepository auditRepo;
 	private final UserRepository users;
+	private final com.crm.crm_backend.billing.application.EntitlementService entitlements;
 
-	public MktSupport(MktSettingsRepository settingsRepo, MktAuditRepository auditRepo, UserRepository users) {
+	public MktSupport(MktSettingsRepository settingsRepo, MktAuditRepository auditRepo, UserRepository users,
+			com.crm.crm_backend.billing.application.EntitlementService entitlements) {
+		this.entitlements = entitlements;
 		this.settingsRepo = settingsRepo;
 		this.auditRepo = auditRepo;
 		this.users = users;
+	}
+
+	/** For background jobs: is Marketing part of the practice's plan now? */
+	public boolean moduleOn(UUID org) {
+		return entitlements.works(org, com.crm.crm_backend.billing.domain.BillingModule.MARKETING);
 	}
 
 	/* ── Access ─────────────────────────────────────────────────────── */

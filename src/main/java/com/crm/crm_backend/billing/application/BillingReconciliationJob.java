@@ -7,10 +7,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.billing.domain.IdempotencyRecord;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /**
  * Background recovery: every couple of minutes, checks billing operations whose outcome was
@@ -31,7 +32,8 @@ public class BillingReconciliationJob {
 		this.reconciler = reconciler;
 	}
 
-	@Scheduled(initialDelayString = "60000", fixedDelayString = "${billing.reconcile-interval-ms:120000}")
+	@ScheduledJob(key = "billing-unfinished", name = "Unfinished payments", group = "Billing", every = "${billing.reconcile-interval-ms:120000}",
+			about = "Checks billing actions that did not finish.")
 	public void run() {
 		if (!props.configured() || !running.compareAndSet(false, true)) {
 			return;
@@ -45,7 +47,9 @@ public class BillingReconciliationJob {
 			for (IdempotencyRecord r : open) {
 				try {
 					counts.merge(reconciler.reconcile(r), 1, Integer::sum);
+					JobRun.ok(1);
 				} catch (RuntimeException ex) {
+					JobRun.problem(null, ex);
 					log.warn("Reconciling billing operation {} failed: {}", r.getId(), ex.getMessage());
 				}
 			}

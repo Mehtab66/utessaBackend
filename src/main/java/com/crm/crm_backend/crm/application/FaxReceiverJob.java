@@ -1,8 +1,9 @@
 package com.crm.crm_backend.crm.application;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /** Looks for new faxes every minute (turned off in tests, which call the receiver directly). */
 @Component
@@ -15,7 +16,8 @@ public class FaxReceiverJob {
 		this.receiver = receiver;
 	}
 
-	@Scheduled(initialDelayString = "25000", fixedDelayString = "${ringcentral.fax-receive-interval-ms:60000}")
+	@ScheduledJob(key = "fax-receive", name = "Receive faxes", group = "Patient Access", every = "${ringcentral.fax-receive-interval-ms:60000}",
+			about = "Brings new faxes into the Faxes page.")
 	public void run() {
 		receiver.tick();
 	}

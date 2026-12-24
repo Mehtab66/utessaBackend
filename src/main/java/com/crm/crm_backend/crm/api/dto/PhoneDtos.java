@@ -144,7 +144,9 @@ public final class PhoneDtos {
 			UUID partnerId,
 			String partnerName,
 			/* WEB_FORM, or null for faxes and scans. */
-			String source
+			String source,
+			/* The AI failed at first: WAITING for another try, READ by now, or FAILED for good. Else null. */
+			String aiStatus
 	) {
 	}
 

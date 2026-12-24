@@ -45,9 +45,12 @@ public class KeywordService {
 	private final SmsGateway sms;
 	private final Dispatcher dispatcher;
 	private final MktSupport support;
+	private final com.crm.crm_backend.crm.application.VisitCancelReplies cancelReplies;
 
 	public KeywordService(NamedParameterJdbcTemplate jdbc, MktKeywordEventRepository events, MktSendRepository sends,
-			PatientRepository patients, ConsentService consent, SmsGateway sms, Dispatcher dispatcher, MktSupport support) {
+			PatientRepository patients, ConsentService consent, SmsGateway sms, Dispatcher dispatcher, MktSupport support,
+			com.crm.crm_backend.crm.application.VisitCancelReplies cancelReplies) {
+		this.cancelReplies = cancelReplies;
 		this.jdbc = jdbc;
 		this.events = events;
 		this.sends = sends;
@@ -63,7 +66,7 @@ public class KeywordService {
 		if (body == null) {
 			return null;
 		}
-		String t = body.trim().toUpperCase(Locale.ROOT).replaceAll("[.!?,\"]+$", "").replaceAll("\\s+", " ").trim();
+		String t = classifyWord(body);
 		if (OPT_OUT.contains(t)) {
 			return "OPT_OUT";
 		}
@@ -74,6 +77,10 @@ public class KeywordService {
 			return "HELP";
 		}
 		return null;
+	}
+
+	private static String classifyWord(String body) {
+		return body.trim().toUpperCase(Locale.ROOT).replaceAll("[.!?,\"]+$", "").replaceAll("\\s+", " ").trim();
 	}
 
 	/** Handles incoming texts from the last 3 days that were not looked at yet. */
@@ -119,6 +126,9 @@ public class KeywordService {
 			case "OPT_OUT" -> {
 				consent.suppress(org, null, "SMS", contact, "ALL", "Replied " + e.getKeyword(), "SMS_KEYWORD", null);
 				consent.revokeFor(org, "SMS", contact, Set.of("CARE", "MARKETING"), "SMS_KEYWORD", "Replied " + e.getKeyword());
+				if ("CANCEL".equals(classifyWord(body))) {
+					cancelReplies.callBeforeVisit(org, contact);
+				}
 				reply(org, phone, contact, practice + ": You are unsubscribed and will get no more texts from us. Reply START to get texts again.");
 			}
 			case "OPT_IN" -> {

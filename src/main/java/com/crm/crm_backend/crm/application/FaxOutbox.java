@@ -15,12 +15,15 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.billing.application.EntitlementService;
+import com.crm.crm_backend.billing.domain.BillingModule;
 import com.crm.crm_backend.crm.application.RingCentralClient.FaxFile;
 import com.crm.crm_backend.crm.application.RingCentralClient.RcApiException;
 import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.domain.RcConnection;
 import com.crm.crm_backend.crm.infrastructure.FaxRepository;
 import com.crm.crm_backend.crm.infrastructure.RcConnectionRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.tenant.TenantContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -58,9 +61,12 @@ public class FaxOutbox {
 	private final ReferralPdf pdf;
 	private final PracticeLetterhead letterheads;
 	private final ObjectProvider<ResultListener> listeners;
+	private final EntitlementService entitlements;
 
 	public FaxOutbox(JdbcTemplate jdbc, FaxRepository faxes, RcConnectionRepository connections, RingCentralConfig config,
-			RingCentralTokens tokens, ReferralPdf pdf, PracticeLetterhead letterheads, ObjectProvider<ResultListener> listeners) {
+			RingCentralTokens tokens, ReferralPdf pdf, PracticeLetterhead letterheads, ObjectProvider<ResultListener> listeners,
+			EntitlementService entitlements) {
+		this.entitlements = entitlements;
 		this.jdbc = jdbc;
 		this.faxes = faxes;
 		this.connections = connections;
@@ -99,7 +105,9 @@ public class FaxOutbox {
 				} else if ("SENDING".equals(f.getStatus())) {
 					check(f);
 				}
+				JobRun.ok(1);
 			} catch (RuntimeException ex) {
+				JobRun.problem(null, ex);
 				log.warn("Fax {} could not be handled: {}", id, ex.getMessage());
 			}
 		}
@@ -107,9 +115,11 @@ public class FaxOutbox {
 
 	private void send(Fax f) {
 		RcConnection sender = sender(f);
-		if (sender == null) {
+		// Without Patient Access the fax waits like one without a connection
+		if (sender == null || !entitlements.works(f.getOrganizationId(), BillingModule.CRM)) {
 			if (f.getCreatedAt().isBefore(Instant.now().minus(WAIT_FOR_CONNECTION))) {
-				finish(f, "QUEUED", "Not sent: RingCentral was not connected for 24 hours.");
+				finish(f, "QUEUED", sender == null ? "Not sent: RingCentral was not connected for 24 hours."
+						: "Not sent: Patient Access is not part of your plan.");
 			} else {
 				jdbc.update("UPDATE crm_faxes SET next_check_at = ? WHERE id = ? AND status = 'QUEUED'", in(60), f.getId());
 			}

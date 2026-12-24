@@ -215,7 +215,7 @@ public class TaskService {
 		boolean canWork = PmAccess.atLeast(f.role(), PmAccess.MEMBER);
 		boolean editor = PmAccess.atLeast(f.role(), PmAccess.EDITOR);
 		List<CommentView> commentList = commentRows.stream()
-				.map(c -> new CommentView(c.getId(), c.getAuthorUserId(), nameOr(names, c.getAuthorUserId()), c.getBody(), c.getCreatedAt(),
+				.map(c -> new CommentView(c.getId(), c.getAuthorUserId(), c.getAuthorUserId() == null ? "Utessa" : nameOr(names, c.getAuthorUserId()), c.getBody(), c.getCreatedAt(),
 						admin || p.userId().equals(c.getAuthorUserId())))
 				.toList();
 		boolean seeVault = support.canLinkVault(p);

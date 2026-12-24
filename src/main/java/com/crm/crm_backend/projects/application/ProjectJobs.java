@@ -13,11 +13,11 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.crm.crm_backend.billing.domain.BillingModule;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.projects.domain.PmProject;
 import com.crm.crm_backend.projects.domain.PmSettings;
 import com.crm.crm_backend.projects.domain.PmTask;
@@ -28,7 +28,6 @@ import com.crm.crm_backend.projects.infrastructure.PmTaskRepository;
  * Reminders and Phase 2 healthcare jobs for every practice that uses Projects.
  */
 @Configuration
-@EnableScheduling
 public class ProjectJobs {
 
 	private static final Logger log = LoggerFactory.getLogger(ProjectJobs.class);
@@ -62,19 +61,23 @@ public class ProjectJobs {
 	}
 
 	/** Every night: removes projects and tasks that have been in the trash for 30 days. */
-	@Scheduled(cron = "${projects.trash-cron:0 30 3 * * *}")
+	@ScheduledJob(key = "projects-trash", name = "Empty old trash", group = "Projects", cron = "${projects.trash-cron:0 30 3 * * *}",
+			about = "Removes projects and tasks that have been in the trash for 30 days.")
 	public void emptyOldTrash() {
 		try {
 			int n = trash.purgeExpired();
+			JobRun.ok(n);
 			if (n > 0) {
 				log.info("Projects trash: removed {} items older than {} days", n, TrashService.KEEP_DAYS);
 			}
 		} catch (RuntimeException ex) {
+			JobRun.failed(ex);
 			log.warn("Projects trash clean-up failed: {}", ex.getMessage());
 		}
 	}
 
-	@Scheduled(initialDelayString = "60000", fixedDelayString = "${projects.jobs-interval-ms:900000}")
+	@ScheduledJob(key = "projects", name = "Task reminders and healthcare work", group = "Projects", every = "${projects.jobs-interval-ms:900000}",
+			about = "Sends due, overdue and SLA alerts, creates repeating tasks and runs rules.")
 	public void run() {
 		if (!running.compareAndSet(false, true)) {
 			return;
@@ -82,8 +85,9 @@ public class ProjectJobs {
 		try {
 			for (UUID org : tasks.organizationsWithOpenDueTasks()) {
 				try {
-					tx.executeWithoutResult(s -> remind(org));
+					tx.executeWithoutResult(s -> JobRun.ok(remind(org)));
 				} catch (RuntimeException ex) {
+					JobRun.problem(org, ex);
 					log.warn("Projects reminders failed for practice {}: {}", org, ex.getMessage());
 				}
 			}
@@ -91,6 +95,7 @@ public class ProjectJobs {
 				try {
 					healthcare.runSlaForAll();
 				} catch (RuntimeException ex) {
+					JobRun.failed(ex);
 					log.warn("Projects SLA job failed: {}", ex.getMessage());
 				}
 			});
@@ -101,6 +106,7 @@ public class ProjectJobs {
 					healthcare.generateCompliance(horizon);
 					healthcare.ensureDailyRuns();
 				} catch (RuntimeException ex) {
+					JobRun.failed(ex);
 					log.warn("Projects healthcare jobs failed: {}", ex.getMessage());
 				}
 			});
@@ -110,6 +116,7 @@ public class ProjectJobs {
 					automation.sendDailySummaries();
 					ai.scanDeadlineRisks();
 				} catch (RuntimeException ex) {
+					JobRun.failed(ex);
 					log.warn("Projects automation jobs failed: {}", ex.getMessage());
 				}
 			});

@@ -7,7 +7,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,6 +16,8 @@ import com.crm.crm_backend.calendar.infrastructure.CalCalendarRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalConnectionRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalEventRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalSyncLogRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /**
  * Background Google sync. Each shown calendar is checked with Google's change-only sync every
@@ -54,7 +55,8 @@ public class GoogleSyncJob {
 		this.pollEvery = Duration.ofMillis(Math.max(60_000, pollIntervalMs));
 	}
 
-	@Scheduled(initialDelayString = "45000", fixedDelayString = "${google.sync-tick-ms:60000}")
+	@ScheduledJob(key = "google-calendars", name = "Google calendar check", group = "Calendar and email", every = "${google.sync-tick-ms:60000}",
+			about = "Updates Google calendars that are due.")
 	public void run() {
 		if (!enabled || !config.isConfigured() || !running.compareAndSet(false, true)) {
 			return;
@@ -78,8 +80,10 @@ public class GoogleSyncJob {
 					var outcome = sync.syncCalendar(cal.getId());
 					if (!outcome.skipped()) {
 						synced++;
+						JobRun.ok(1);
 					}
 				} catch (RuntimeException ex) {
+					JobRun.problem(c.getOrganizationId(), ex);
 					log.warn("Google sync failed for calendar {}: {}", cal.getId(), ex.toString());
 				}
 			}
@@ -97,11 +101,13 @@ public class GoogleSyncJob {
 	}
 
 	/** Daily: drop Google events that ended more than 90 days ago, and sync logs older than 30 days. */
-	@Scheduled(cron = "${google.prune-cron:0 20 4 * * *}")
+	@ScheduledJob(key = "calendar-cleanup", name = "Calendar clean-up", group = "Calendar and email", cron = "${google.prune-cron:0 20 4 * * *}",
+			about = "Removes Google events older than 90 days and sync logs older than 30 days.")
 	@Transactional
 	public void prune() {
 		int oldEvents = events.deleteEndedBefore(Instant.now().minus(GoogleSyncService.HISTORY));
 		int oldLogs = syncLog.deleteOlderThan(Instant.now().minus(Duration.ofDays(30)));
+		JobRun.ok(oldEvents + oldLogs);
 		if (oldEvents + oldLogs > 0) {
 			log.info("Calendar clean-up: {} old events, {} old sync log rows removed", oldEvents, oldLogs);
 		}

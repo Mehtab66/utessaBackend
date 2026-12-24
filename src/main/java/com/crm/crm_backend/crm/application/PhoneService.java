@@ -527,7 +527,7 @@ public class PhoneService {
 					f.getFileName(), f.getContentType(), f.getFileSize(), f.isCoverPage(), f.getCoverNote(), f.getFiledByName(),
 					f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(), withAttached(linked.get(f.getId()), f.getReferralId(), p),
 					f.getErrorText(), f.getFinishedAt(), f.getReceivedAt(), f.getSplitFromId(), f.getClosedReason(),
-					office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource());
+					office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource(), f.getAiStatus());
 		}).toList();
 	}
 
@@ -693,7 +693,7 @@ public class PhoneService {
 				f.getFiledAt(), f.getCreatedByName(), f.getCreatedAt(),
 				withAttached(referralsByFax(List.of(f.getId())).get(f.getId()), f.getReferralId(), p),
 				f.getErrorText(), f.getFinishedAt(), f.getReceivedAt(), f.getSplitFromId(), f.getClosedReason(),
-				office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource());
+				office == null ? null : office.getId(), office == null ? null : office.getName(), f.getSource(), f.getAiStatus());
 	}
 
 	/** Referral partners by fax number. A number two partners share matches nobody, so we never guess. */

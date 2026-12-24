@@ -66,6 +66,10 @@ public class Appointment extends CrmAuditedEntity {
 	@Column(name = "ehr_sync_status", nullable = false)
 	private String ehrSyncStatus = "NOT_LINKED";
 
+	/** What happened with the reminders to the patient. */
+	@Column(name = "reminder_note")
+	private String reminderNote;
+
 	@Column(name = "cancel_reason")
 	private String cancelReason;
 

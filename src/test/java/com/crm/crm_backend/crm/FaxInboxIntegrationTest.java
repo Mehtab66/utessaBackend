@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -72,6 +73,8 @@ class FaxInboxIntegrationTest extends BillingIntegrationTestBase {
 	JdbcTemplate jdbc;
 	@Autowired
 	FaxReceiver receiver;
+	@Autowired
+	com.crm.crm_backend.crm.application.FaxAiRetry aiRetry;
 
 	UUID org;
 	Cookie owner;
@@ -83,6 +86,7 @@ class FaxInboxIntegrationTest extends BillingIntegrationTestBase {
 		when(ai.status(any())).thenReturn(new AiClient.Status(true, true));
 		// Only this test's line is read by this test's passes
 		jdbc.update("UPDATE crm_rc_connections SET status = 'ERROR'");
+		jdbc.update("UPDATE crm_faxes SET ai_status = NULL WHERE ai_status IS NOT NULL");
 		org = practice(1).getId();
 		owner = memberSession(org, "OWNER");
 		connection = connect(org);
@@ -385,6 +389,106 @@ class FaxInboxIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(read.path("memberId").isNull()).isTrue();
 		assertThat(read.path("patientStarts").toString()).isEqualTo("[1,3]");
 		assertThat(fax(id).path("status").asText()).isEqualTo("RECEIVED");
+	}
+
+	private void aiAnswers(String answer) {
+		when(ai.ask(eq(org), anyString(), anyString(), any(), anyLong())).thenReturn(answer);
+	}
+
+	private void aiFails() {
+		when(ai.ask(eq(org), anyString(), anyString(), any(), anyLong())).thenThrow(com.crm.crm_backend.shared.exception.ApiException.badRequest("down"));
+	}
+
+	private void retryIn(int minutes) {
+		aiRetry.run(java.time.Instant.now().plusSeconds(minutes * 60L + 5));
+	}
+
+	/** A fax the AI could not read when somebody asked. */
+	private UUID unread() throws Exception {
+		UUID id = id(upload(pages(2, "retry" + UUID.randomUUID()), "r.pdf", null));
+		aiFails();
+		assertThat(refused(400, post(FAXES + "/" + id + "/read"), null)).contains("tries again by itself");
+		assertThat(fax(id).path("aiStatus").asText()).isEqualTo("WAITING");
+		return id;
+	}
+
+	private int asked() {
+		int n = 0;
+		for (org.mockito.invocation.Invocation i : mockingDetails(ai).getInvocations()) {
+			n += "ask".equals(i.getMethod().getName()) ? 1 : 0;
+		}
+		return n;
+	}
+
+	@Test
+	void aFaxTheAiCouldNotReadIsReadLater() throws Exception {
+		UUID id = unread();
+		aiRetry.run(java.time.Instant.now());
+		assertThat(asked()).as("not before 10 minutes").isEqualTo(1);
+		reset(ai);
+		when(ai.status(any())).thenReturn(new AiClient.Status(true, true));
+		aiAnswers("{\"kind\":\"REFERRAL\",\"summary\":\"A referral.\",\"patientFirstName\":\"Zelda\",\"patientDateOfBirth\":\"1980-02-03\",\"patientStarts\":[1]}");
+		retryIn(10);
+		assertThat(fax(id).path("aiStatus").asText()).isEqualTo("READ");
+		assertThat(fax(id).path("status").asText()).as("nothing was decided").isEqualTo("RECEIVED");
+		JsonNode read = ok(get(FAXES + "/" + id + "/reading"), null);
+		assertThat(read.path("patientFirstName").asText()).isEqualTo("Zelda");
+		assertThat(read.path("patientDateOfBirth").asText()).isEqualTo("1980-02-03");
+		assertThat(call(memberSession(practice(1).getId(), "OWNER"), get(FAXES + "/" + id + "/reading"), null).getStatus()).isEqualTo(404);
+		assertThat(call(memberSession(org, "BILLING"), get(FAXES + "/" + id + "/reading"), null).getStatus()).isEqualTo(403);
+		retryIn(60);
+		assertThat(asked()).isEqualTo(1);
+
+		// Sorted: the reading goes away
+		ok(post(FAXES + "/" + id + "/not-needed"), "{\"reason\":\"JUNK\"}");
+		refused(404, get(FAXES + "/" + id + "/reading"), null);
+		retryIn(60);
+		assertThat(jdbc.queryForObject("SELECT ai_reading IS NULL AND ai_status IS NULL FROM crm_faxes WHERE id = ?", Boolean.class, id)).isTrue();
+	}
+
+	@Test
+	void after3MoreTriesStaffAreAsked() throws Exception {
+		UUID id = unread();
+		retryIn(10);
+		retryIn(20);
+		assertThat(fax(id).path("aiStatus").asText()).isEqualTo("WAITING");
+		retryIn(30);
+		assertThat(fax(id).path("aiStatus").asText()).isEqualTo("FAILED");
+		retryIn(60);
+		assertThat(asked()).isEqualTo(4);
+
+		// Asking again by hand starts over
+		aiFails();
+		refused(400, post(FAXES + "/" + id + "/read"), null);
+		assertThat(fax(id).path("aiStatus").asText()).isEqualTo("WAITING");
+	}
+
+	@Test
+	void theRetryWaitsWithoutAiAndSkipsFaxesWithoutPages() throws Exception {
+		UUID id = unread();
+		when(ai.status(any())).thenReturn(new AiClient.Status(true, false));
+		retryIn(10);
+		assertThat(jdbc.queryForObject("SELECT ai_tries FROM crm_faxes WHERE id = ?", Integer.class, id)).as("no try is lost").isZero();
+		when(ai.status(any())).thenReturn(new AiClient.Status(true, true));
+		jdbc.update("INSERT INTO ai_job_use (organization_id, month, used) VALUES (?, date_trunc('month', NOW() AT TIME ZONE 'America/New_York')::date, 300)", org);
+		retryIn(20);
+		assertThat(asked()).as("the month is used up").isEqualTo(1);
+		jdbc.update("DELETE FROM ai_job_use WHERE organization_id = ?", org);
+		// A virus was found: Utessa keeps no pages
+		jdbc.update("UPDATE crm_faxes SET file_data = NULL WHERE id = ?", id);
+		retryIn(30);
+		assertThat(asked()).isEqualTo(1);
+		refused(400, post(FAXES + "/" + id + "/read"), null);
+		assertThat(asked()).isEqualTo(1);
+	}
+
+	@Test
+	void withoutTheBaaNothingIsTriedAgain() throws Exception {
+		UUID id = id(upload(pages(1, "nobaa" + UUID.randomUUID()), "n.pdf", null));
+		when(ai.status(any())).thenReturn(new AiClient.Status(true, false));
+		aiFails();
+		refused(400, post(FAXES + "/" + id + "/read"), null);
+		assertThat(fax(id).path("aiStatus").isNull()).isTrue();
 	}
 
 	/* ── who may do what ─────────────────────────────────────────────── */

@@ -57,6 +57,7 @@ public final class AppointmentDtos {
 			String ehrSyncStatus,
 			String cancelReason,
 			String notes,
+			String reminderNote,
 			Instant createdAt,
 			Instant updatedAt
 	) {

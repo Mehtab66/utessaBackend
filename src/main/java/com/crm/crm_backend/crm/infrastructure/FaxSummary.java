@@ -16,6 +16,8 @@ import com.crm.crm_backend.crm.domain.Voicemail;
 public interface FaxSummary {
 	UUID getId();
 
+	String getAiStatus();
+
 	String getDirection();
 
 	String getFaxNumber();

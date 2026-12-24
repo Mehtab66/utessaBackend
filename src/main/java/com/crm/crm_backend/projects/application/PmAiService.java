@@ -19,6 +19,7 @@ import com.anthropic.client.AnthropicClient;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.anthropic.models.messages.Message;
 import com.anthropic.models.messages.MessageCreateParams;
+import com.crm.crm_backend.billing.domain.BillingModule;
 import com.crm.crm_backend.projects.api.PmDtos.AiSummaryView;
 import com.crm.crm_backend.projects.domain.PmAiSummary;
 import com.crm.crm_backend.projects.domain.PmProject;
@@ -112,7 +113,7 @@ public class PmAiService {
 		int n = 0;
 		for (UUID org : projects.findDistinctOrganizationIds()) {
 			PmSettings s = support.settings(org);
-			if (!s.isAiDeadlineWarnings()) {
+			if (!s.isAiDeadlineWarnings() || !support.moduleOn(org, BillingModule.PROJECTS)) {
 				continue;
 			}
 			LocalDate today = support.today(org);

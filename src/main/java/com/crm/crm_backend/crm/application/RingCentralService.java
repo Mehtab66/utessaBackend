@@ -822,6 +822,11 @@ public class RingCentralService {
 	}
 
 	/** The sender's own SMS number if they have one, else any connected SMS number in the practice. */
+	/** Somebody in the practice has a connected RingCentral number that can text. */
+	public boolean canText(UUID orgId) {
+		return config.isConfigured() && smsSender(orgId, null) != null;
+	}
+
 	private RcConnection smsSender(UUID orgId, UUID preferredUserId) {
 		List<RcConnection> all = connections.findByOrganizationId(orgId).stream()
 				.filter(c -> "CONNECTED".equals(c.getStatus()) && c.getSmsNumber() != null)

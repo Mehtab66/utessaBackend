@@ -234,6 +234,14 @@ public class PhoneController {
 		return r;
 	}
 
+	/** The reading Utessa got by itself after the AI failed at first. */
+	@GetMapping("/faxes/{id}/reading")
+	public FaxReading reading(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		FaxReading r = inbox.reading(principal, id);
+		access.write(principal, "VIEW", "FAX", id, null, null, "Opened the AI reading of a fax");
+		return r;
+	}
+
 	@PostMapping("/faxes/{id}/forward")
 	@ResponseStatus(HttpStatus.CREATED)
 	public FaxResponse forwardFax(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id, @Valid @RequestBody ForwardFaxRequest request) {

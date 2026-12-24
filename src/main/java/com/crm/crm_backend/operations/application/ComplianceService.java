@@ -14,6 +14,8 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.crm_backend.automations.application.Automation;
+import com.crm.crm_backend.automations.application.AutomationStore;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.ComplianceItem;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.ProviderCompliance;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
@@ -43,6 +45,8 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 public class ComplianceService {
 
 	static final int DUE_WINDOW_DAYS = 90;
+	/** Start of the source key of a credential task. */
+	public static final String TASK_KEY = "ops-compliance:";
 	private static final Set<String> OPEN_ENROLLMENT = Set.of("Application submitted", "In process", "Additional info requested");
 	private static final Set<String> OPEN_PRIVILEGE = Set.of("Application submitted", "Credentials committee review", "MEC / board approval pending");
 
@@ -57,6 +61,7 @@ public class ComplianceService {
 	private final TrackerRowRepository rowRepository;
 	private final OpsFileRepository fileRepository;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto;
+	private final AutomationStore automations;
 
 	public ComplianceService(
 			OpsSupport ops,
@@ -69,7 +74,8 @@ public class ComplianceService {
 			TrackerTabRepository tabRepository,
 			TrackerRowRepository rowRepository,
 			OpsFileRepository fileRepository,
-			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto
+			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto,
+			AutomationStore automations
 	) {
 		this.ops = ops;
 		this.defaults = defaults;
@@ -82,6 +88,7 @@ public class ComplianceService {
 		this.rowRepository = rowRepository;
 		this.fileRepository = fileRepository;
 		this.pmAuto = pmAuto;
+		this.automations = automations;
 	}
 
 	@Transactional
@@ -90,7 +97,24 @@ public class ComplianceService {
 		UUID org = ops.orgId();
 		defaults.ensurePayers(org);
 		defaults.ensureTrackers(org);
-		LocalDate today = LocalDate.now();
+		List<ProviderCompliance> out = new ArrayList<>();
+		List<Checked> checked = check(org, LocalDate.now());
+		checked.forEach(c -> out.add(c.result()));
+		try {
+			mirrorDueItemsToProjects(org, checked);
+		} catch (RuntimeException ignored) {
+			// Projects auto-create must never break the compliance page.
+		}
+		return out;
+	}
+
+	/** A provider with what the compliance page says about them. */
+	public record Checked(StaffMember provider, ProviderCompliance result) {
+	}
+
+	/** The compliance page's answer for every provider who still works here. Only reads, so jobs can use it too. */
+	@Transactional(readOnly = true)
+	public List<Checked> check(UUID org, LocalDate today) {
 		Map<UUID, Payer> payers = payerRepository.findByOrganizationIdOrderBySortOrderAscNameAsc(org).stream().collect(Collectors.toMap(Payer::getId, Function.identity()));
 		Map<UUID, Facility> facilities = facilityRepository.findByOrganizationIdOrderByNameAsc(org).stream().collect(Collectors.toMap(Facility::getId, Function.identity()));
 		Map<UUID, TrackerTab> tabs = tabRepository.findByOrganizationIdAndScopeOrderBySortOrderAscNameAsc(org, "PROVIDER").stream().collect(Collectors.toMap(TrackerTab::getId, Function.identity()));
@@ -101,40 +125,40 @@ public class ComplianceService {
 				.filter(f -> f.getStaffId() != null && f.getExpiresOn() != null)
 				.collect(Collectors.groupingBy(OpsFile::getStaffId));
 
-		List<ProviderCompliance> out = new ArrayList<>();
+		List<Checked> out = new ArrayList<>();
 		for (StaffMember m : staffRepository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(org, true)) {
 			if (m.getStatus() == EmploymentStatus.INACTIVE) {
 				continue;
 			}
-			ProviderCompliance row = evaluate(m, today, payers, facilities, tabs,
+			out.add(new Checked(m, evaluate(m, today, payers, facilities, tabs,
 					enrollments.getOrDefault(m.getId(), List.of()),
 					privileges.getOrDefault(m.getId(), List.of()),
 					rows.getOrDefault(m.getId(), List.of()),
-					files.getOrDefault(m.getId(), List.of()));
-			out.add(row);
-			mirrorDueItemsToProjects(org, m, row);
+					files.getOrDefault(m.getId(), List.of()))));
 		}
 		return out;
 	}
 
-	/** When Projects auto-from-Ops is on, open a PM task for each overdue/due credential (idempotent). */
-	private void mirrorDueItemsToProjects(UUID org, StaffMember m, ProviderCompliance row) {
+	/** When Projects auto-from-Ops is on, opens one task for each overdue/due credential. Returns the keys of what is due now. */
+	public Set<String> mirrorDueItemsToProjects(UUID org, List<Checked> providers) {
+		Set<String> due = new java.util.HashSet<>();
 		com.crm.crm_backend.projects.application.PmAutoService auto = pmAuto.getIfAvailable();
-		if (auto == null) {
-			return;
+		if (auto == null || !automations.settings(org, Automation.CREDENTIAL_TASKS).enabled()) {
+			return due;
 		}
-		try {
-			for (ComplianceItem item : row.openItems()) {
+		for (Checked c : providers) {
+			StaffMember m = c.provider();
+			for (ComplianceItem item : c.result().openItems()) {
 				if (!"EXPIRED".equals(item.state()) && !"DUE".equals(item.state())) {
 					continue;
 				}
-				String source = "ops-compliance:" + m.getId() + ":" + item.kind() + ":" + item.label() + ":" + item.dueOn();
+				String source = TASK_KEY + m.getId() + ":" + item.kind() + ":" + item.label() + ":" + item.dueOn();
+				due.add(source);
 				auto.fromOpsCompliance(org, source, "Credential due: " + item.kind(), m.getId(),
 						OpsSupport.displayName(m), item.dueOn(), null);
 			}
-		} catch (RuntimeException ignored) {
-			// Projects auto-create must never break the compliance page.
 		}
+		return due;
 	}
 
 	ProviderCompliance evaluate(StaffMember m, LocalDate today, Map<UUID, Payer> payers, Map<UUID, Facility> facilities,

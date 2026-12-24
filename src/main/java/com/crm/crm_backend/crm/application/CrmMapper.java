@@ -68,7 +68,7 @@ public final class CrmMapper {
 				a.getStatus(), a.getStartsAt(), a.getStartsAt().plusSeconds(a.getDurationMinutes() * 60L),
 				a.getDurationMinutes(), a.getProviderName(), a.getLocation(), a.getAssignedUserId(),
 				a.getAssignedName(), a.getEhrAppointmentId(), a.getEhrSyncStatus(), a.getCancelReason(),
-				a.getNotes(), a.getCreatedAt(), a.getUpdatedAt()
+				a.getNotes(), a.getReminderNote(), a.getCreatedAt(), a.getUpdatedAt()
 		);
 	}
 

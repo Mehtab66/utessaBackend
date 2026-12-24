@@ -17,10 +17,11 @@ import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.timeclock.api.dto.PayrollDtos.AutoRunResult;
 import com.crm.crm_backend.timeclock.api.dto.TcDtos.Member;
 import com.crm.crm_backend.timeclock.domain.ScheduleShift;
@@ -67,7 +68,8 @@ public class PayrollJobs {
 		this.tx = tx;
 	}
 
-	@Scheduled(initialDelayString = "90000", fixedDelayString = "${timeclock.payroll-jobs-interval-ms:900000}")
+	@ScheduledJob(key = "payroll", name = "Payroll", group = "Time Clock", every = "${timeclock.payroll-jobs-interval-ms:900000}",
+			about = "Closes pay periods, warns about overtime and sends the weekly summary.")
 	public void run() {
 		if (!running.compareAndSet(false, true)) {
 			return;
@@ -75,7 +77,9 @@ public class PayrollJobs {
 		try {
 			Instant now = Instant.now();
 			for (UUID org : entries.organizationsSince(now.minus(60, ChronoUnit.DAYS))) {
-				runFor(org, now);
+				if (support.moduleOn(org)) {
+					runFor(org, now);
+				}
 			}
 		} finally {
 			running.set(false);
@@ -93,7 +97,9 @@ public class PayrollJobs {
 	private void step(UUID org, String what, Runnable r) {
 		try {
 			tx.executeWithoutResult(st -> r.run());
+			JobRun.ok(1);
 		} catch (RuntimeException ex) {
+			JobRun.problem(org, ex);
 			log.warn("Time Clock {} failed for practice {}: {}", what, org, ex.getMessage());
 		}
 	}

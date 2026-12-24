@@ -302,6 +302,12 @@ public class CampaignService {
 		int n = 0;
 		for (MktCampaign c : campaigns.findByStatusAndScheduledAtBefore("SCHEDULED", now)) {
 			UUID org = c.getOrganizationId();
+			if (!support.moduleOn(org)) {
+				c.setStatus("DRAFT");
+				campaigns.save(c);
+				support.auditSystem(org, "CAMPAIGN_NOT_SENT", "CAMPAIGN", c.getId(), null, c.getName() + ": Marketing is not part of the plan.");
+				continue;
+			}
 			SendCheck chk = check(org, c);
 			if (!chk.blockers().isEmpty()) {
 				c.setStatus("DRAFT");

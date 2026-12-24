@@ -1,8 +1,9 @@
 package com.crm.crm_backend.crm.application;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /** Runs the fax outbox every few seconds (turned off in tests, which call it directly). */
 @Component
@@ -15,7 +16,8 @@ public class FaxOutboxJob {
 		this.outbox = outbox;
 	}
 
-	@Scheduled(initialDelayString = "15000", fixedDelayString = "${ringcentral.fax-interval-ms:10000}")
+	@ScheduledJob(key = "fax-send", name = "Send faxes", group = "Patient Access", every = "${ringcentral.fax-interval-ms:10000}",
+			about = "Sends waiting faxes and checks if they arrived.")
 	public void run() {
 		outbox.tick();
 	}

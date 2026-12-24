@@ -131,6 +131,9 @@ public class AppointmentService {
 		apply(a, request, patient);
 		checkPatientDuplicate(a, patient);
 		checkConflict(a);
+		if (!previousStart.equals(a.getStartsAt())) {
+			a.setReminderNote(null);
+		}
 		Appointment saved = repository.save(a);
 		if (!previousStart.equals(saved.getStartsAt())) {
 			support.log(principal, ActivityType.MEETING, patient.getId(), saved.getOpportunityId(), saved.getReferralId(),

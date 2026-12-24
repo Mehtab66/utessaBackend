@@ -24,6 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class FaxReader {
 
 	private static final int MAX_PAGES = 60;
+	/** The model thinks before it answers, and that counts too. */
+	private static final int MAX_TOKENS = 8000;
 	private static final ObjectMapper JSON = new ObjectMapper();
 	private static final Set<String> KINDS = Set.of("REFERRAL", "REPORT", "REPLY", "RECORDS", "AUTHORIZATION", "OTHER");
 	private static final String SYSTEM = """
@@ -56,11 +58,16 @@ public class FaxReader {
 		return ai.status(orgId).ready();
 	}
 
-	public FaxReading read(UUID orgId, byte[] pdf, int pages) {
+	/** Trying again would not help with a fax that is too long. */
+	static void checkLength(byte[] pdf, int pages) {
 		if (pages > MAX_PAGES || pdf.length > ReferralPdf.MAX_FILE_BYTES) {
 			throw ApiException.badRequest("This fax is too long for AI reading. Split it first.");
 		}
-		return parse(ai.ask(orgId, SYSTEM, PROMPT, new AiClient.Attachment("application/pdf", pdf), 2000), pages);
+	}
+
+	public FaxReading read(UUID orgId, byte[] pdf, int pages) {
+		checkLength(pdf, pages);
+		return parse(ai.ask(orgId, SYSTEM, PROMPT, new AiClient.Attachment("application/pdf", pdf), MAX_TOKENS), pages);
 	}
 
 	static FaxReading parse(String answer, int pages) {

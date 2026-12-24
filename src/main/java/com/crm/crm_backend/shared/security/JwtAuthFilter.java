@@ -98,8 +98,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 		if (path.startsWith(PUBLIC_INVITE_PREFIX) && ("GET".equalsIgnoreCase(method) || "POST".equalsIgnoreCase(method))) {
 			return true;
 		}
-		// Outside offices: a staff sign-in in the same browser must not matter here
-		if (path.startsWith("/api/v1/public/referrals/")) {
+		// Outside offices, and unsubscribing from suggestions: a staff sign-in in the same browser must not matter here
+		if (path.startsWith("/api/v1/public/referrals/") || path.startsWith("/api/v1/public/suggestions/")) {
 			return true;
 		}
 		return false;

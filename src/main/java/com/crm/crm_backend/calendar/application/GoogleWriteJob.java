@@ -6,10 +6,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.calendar.infrastructure.CalEventRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /**
  * Retries meeting changes Google could not take at once (1 min, 5 min, 30 min, 2 h, then FAILED with a Retry
@@ -35,7 +36,8 @@ public class GoogleWriteJob {
 		this.enabled = enabled;
 	}
 
-	@Scheduled(initialDelayString = "30000", fixedDelayString = "${google.write-tick-ms:60000}")
+	@ScheduledJob(key = "google-meetings", name = "Send meetings to Google", group = "Calendar and email", every = "${google.write-tick-ms:60000}",
+			about = "Tries meetings again that were not saved in Google, and checks Meet links.")
 	public void run() {
 		if (!enabled || !config.isConfigured() || !running.compareAndSet(false, true)) {
 			return;
@@ -52,14 +54,18 @@ public class GoogleWriteJob {
 		events.findDueWrites(now).stream().limit(BATCH).forEach(id -> {
 			try {
 				meetings.send(id, true);
+				JobRun.ok(1);
 			} catch (RuntimeException ex) {
+				JobRun.problem(null, ex);
 				log.warn("Google write retry failed for event {}: {}", id, ex.toString());
 			}
 		});
 		events.findPendingMeet().stream().limit(BATCH).forEach(id -> {
 			try {
 				meetings.checkMeet(id);
+				JobRun.ok(1);
 			} catch (RuntimeException ex) {
+				JobRun.problem(null, ex);
 				log.warn("Meet link check failed for event {}: {}", id, ex.toString());
 			}
 		});

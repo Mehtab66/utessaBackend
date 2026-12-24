@@ -6,11 +6,12 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.shared.security.FileCipher;
 
 /** Once FILE_ENCRYPTION_KEY is set, encrypts the files that were saved before, a few at a time. */
@@ -31,7 +32,8 @@ public class FileEncryptionJob {
 		this.tx = new TransactionTemplate(tm);
 	}
 
-	@Scheduled(initialDelayString = "90000", fixedDelayString = "${files.encrypt-interval-ms:15000}")
+	@ScheduledJob(key = "file-encryption", name = "File encryption", group = "Patient Access", every = "${files.encrypt-interval-ms:15000}",
+			about = "Encrypts older fax and referral files. Does nothing once all are done.")
 	public void scheduled() {
 		if (!finished && cipher.enabled()) {
 			run();
@@ -45,6 +47,7 @@ public class FileEncryptionJob {
 			Integer n = tx.execute(s -> batch(table));
 			done += n == null ? 0 : n;
 		}
+		JobRun.ok(done);
 		if (done == 0) {
 			finished = true;
 		} else {

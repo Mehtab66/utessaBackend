@@ -13,9 +13,12 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.billing.application.EntitlementService;
+import com.crm.crm_backend.billing.domain.BillingModule;
 import com.crm.crm_backend.crm.application.RingCentralClient.RcApiException;
 import com.crm.crm_backend.crm.domain.Fax;
 import com.crm.crm_backend.crm.infrastructure.FaxRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.tenant.TenantContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -50,8 +53,11 @@ public class FaxReceiver {
 	private final ReferralPdf pdf;
 
 	private final FileGuard guard;
+	private final EntitlementService entitlements;
 
-	public FaxReceiver(JdbcTemplate jdbc, FaxRepository faxes, RingCentralConfig config, RingCentralTokens tokens, ReferralPdf pdf, FileGuard guard) {
+	public FaxReceiver(JdbcTemplate jdbc, FaxRepository faxes, RingCentralConfig config, RingCentralTokens tokens, ReferralPdf pdf, FileGuard guard,
+			EntitlementService entitlements) {
+		this.entitlements = entitlements;
 		this.guard = guard;
 		this.jdbc = jdbc;
 		this.faxes = faxes;
@@ -69,9 +75,13 @@ public class FaxReceiver {
 				(rs, i) -> new Line(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
 						rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toInstant()), Timestamp.from(Instant.now().minus(WAIT_AFTER_ERROR)));
 		for (Line line : lines) {
+			if (!entitlements.works(line.orgId(), BillingModule.CRM)) {
+				continue;
+			}
 			Instant start = Instant.now();
 			try {
 				boolean all = receive(line, start);
+				JobRun.ok(1);
 				jdbc.update("UPDATE crm_rc_connections SET fax_checked_at = ?, fax_sync_error = NULL WHERE id = ?", Timestamp.from(start), line.id());
 				if (all) {
 					jdbc.update("UPDATE crm_rc_connections SET last_fax_sync_at = ? WHERE id = ?", Timestamp.from(start), line.id());
@@ -80,13 +90,16 @@ public class FaxReceiver {
 				if (ex.status() == 429) {
 					continue; // too many requests: what is left comes with the next pass
 				}
+				JobRun.problem(line.orgId(), ex);
 				log.warn("Faxes of connection {} could not be received: {} {}", line.id(), ex.status(), ex.errorCode());
 				failed(line, start, ex.status() == 401 || ex.status() == 403
 						? "RingCentral does not let Utessa receive faxes yet. Turn on the Faxes permission for the app, then connect RingCentral again."
 						: "RingCentral did not answer. Utessa tries again every 10 minutes.");
 			} catch (ApiException ex) {
+				JobRun.problem(line.orgId(), ex);
 				failed(line, start, ex.getMessage()); // the sign-in expired
 			} catch (RuntimeException ex) {
+				JobRun.problem(line.orgId(), ex);
 				log.warn("Faxes of connection {} could not be saved", line.id(), ex);
 				failed(line, start, "Some faxes could not be saved. Utessa tries again every 10 minutes.");
 			}

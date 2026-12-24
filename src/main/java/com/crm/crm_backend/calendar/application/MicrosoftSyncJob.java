@@ -7,13 +7,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.crm.crm_backend.calendar.domain.CalCalendar;
 import com.crm.crm_backend.calendar.domain.CalConnection;
 import com.crm.crm_backend.calendar.infrastructure.CalCalendarRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalConnectionRepository;
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 
 /** Reads every connected person's shown Outlook calendars again every 10 minutes (Microsoft → Utessa). */
 @Component
@@ -40,7 +41,8 @@ public class MicrosoftSyncJob {
 		this.pollEvery = Duration.ofMillis(Math.max(60_000, pollIntervalMs));
 	}
 
-	@Scheduled(initialDelayString = "50000", fixedDelayString = "${microsoft.sync-tick-ms:60000}")
+	@ScheduledJob(key = "microsoft-calendars", name = "Microsoft calendar check", group = "Calendar and email", every = "${microsoft.sync-tick-ms:60000}",
+			about = "Updates Outlook calendars that are due.")
 	public void run() {
 		if (!enabled || !config.isConfigured() || !running.compareAndSet(false, true)) {
 			return;
@@ -65,8 +67,10 @@ public class MicrosoftSyncJob {
 				try {
 					if (!service.syncCalendar(cal.getId()).skipped()) {
 						synced++;
+						JobRun.ok(1);
 					}
 				} catch (RuntimeException ex) {
+					JobRun.problem(c.getOrganizationId(), ex);
 					log.warn("Outlook sync failed for calendar {}: {}", cal.getId(), ex.toString());
 				}
 			}

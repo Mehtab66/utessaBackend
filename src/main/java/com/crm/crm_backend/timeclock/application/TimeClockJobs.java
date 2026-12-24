@@ -13,10 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.crm.crm_backend.jobs.application.JobRun;
+import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.timeclock.domain.ScheduleShift;
 import com.crm.crm_backend.timeclock.domain.TcSettings;
 import com.crm.crm_backend.timeclock.domain.TimeEntry;
@@ -30,7 +30,6 @@ import com.crm.crm_backend.timeclock.infrastructure.TimeEntryRepository;
  * </ul>
  */
 @Configuration
-@EnableScheduling
 public class TimeClockJobs {
 
 	private static final Logger log = LoggerFactory.getLogger(TimeClockJobs.class);
@@ -53,7 +52,8 @@ public class TimeClockJobs {
 		this.tx = tx;
 	}
 
-	@Scheduled(initialDelayString = "30000", fixedDelayString = "${timeclock.jobs-interval-ms:120000}")
+	@ScheduledJob(key = "clock-outs-and-late", name = "Missed clock-outs and late staff", group = "Time Clock", every = "${timeclock.jobs-interval-ms:120000}",
+			about = "Closes shifts left open and warns when somebody has not clocked in.")
 	public void run() {
 		if (!running.compareAndSet(false, true)) {
 			return;
@@ -77,8 +77,10 @@ public class TimeClockJobs {
 				Boolean done = tx.execute(st -> closeIfForgotten(open.getId(), now));
 				if (Boolean.TRUE.equals(done)) {
 					closed++;
+					JobRun.ok(1);
 				}
 			} catch (RuntimeException ex) {
+				JobRun.problem(open.getOrganizationId(), ex);
 				log.warn("Automatic clock-out failed for shift {}: {}", open.getId(), ex.getMessage());
 			}
 		}
@@ -87,7 +89,7 @@ public class TimeClockJobs {
 
 	private boolean closeIfForgotten(UUID id, Instant now) {
 		TimeEntry e = entries.findById(id).orElse(null);
-		if (e == null || !e.isOpen()) {
+		if (e == null || !e.isOpen() || !support.moduleOn(e.getOrganizationId())) {
 			return false;
 		}
 		TcSettings s = support.settings(e.getOrganizationId());
@@ -136,6 +138,7 @@ public class TimeClockJobs {
 			try {
 				tx.executeWithoutResult(st -> alertIfNotIn(sh, now));
 			} catch (RuntimeException ex) {
+				JobRun.problem(sh.getOrganizationId(), ex);
 				log.warn("Late check failed for scheduled shift {}: {}", sh.getId(), ex.getMessage());
 			}
 		}
@@ -143,6 +146,9 @@ public class TimeClockJobs {
 
 	private void alertIfNotIn(ScheduleShift sh, Instant now) {
 		UUID org = sh.getOrganizationId();
+		if (!support.moduleOn(org)) {
+			return;
+		}
 		TcSettings s = support.settings(org);
 		if (now.isBefore(sh.getStartsAt().plus(s.getLateGraceMinutes(), ChronoUnit.MINUTES)) || !now.isBefore(sh.getEndsAt())) {
 			return;

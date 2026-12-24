@@ -58,6 +58,10 @@ public interface PmTaskRepository extends JpaRepository<PmTask, UUID> {
 
 	Optional<PmTask> findByOrganizationIdAndSourceKey(UUID organizationId, String sourceKey);
 
+	/** Also true for a task in the trash, so a task somebody deleted is not made again. */
+	@Query(value = "select exists (select 1 from pm_tasks where organization_id = :org and source_key = :key)", nativeQuery = true)
+	boolean madeBefore(@Param("org") UUID org, @Param("key") String key);
+
 	@Query("select t from PmTask t where t.recurrenceId = :recurrence and t.completedAt is null")
 	List<PmTask> findOpenByRecurrence(@Param("recurrence") UUID recurrence);
 

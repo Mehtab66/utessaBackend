@@ -164,6 +164,11 @@ public class EntitlementService {
 		return forOrganization(orgId);
 	}
 
+	/** For background jobs: is the module part of the plan now? The free referral pages count as Patient Access. */
+	public boolean works(UUID orgId, BillingModule module) {
+		return forOrganization(orgId).visibleModules().contains(module.key());
+	}
+
 	/** 402 unless the practice may use this module right now. */
 	public void requireModule(UUID orgId, BillingModule module) {
 		Entitlements e = forOrganization(orgId);

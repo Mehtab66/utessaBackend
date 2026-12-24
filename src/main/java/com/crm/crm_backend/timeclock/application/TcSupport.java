@@ -67,6 +67,7 @@ public class TcSupport implements com.crm.crm_backend.shared.security.OwnTimeTra
 	private final MembershipRepository memberships;
 	private final UserRepository users;
 	private final TimesheetRepository timesheets;
+	private final com.crm.crm_backend.billing.application.EntitlementService entitlements;
 	private final PtoRequestRepository pto;
 
 	private final PracticeRoles practiceRoles;
@@ -79,7 +80,9 @@ public class TcSupport implements com.crm.crm_backend.shared.security.OwnTimeTra
 	public TcSupport(TcSettingsRepository settingsRepo, MembershipRepository memberships, UserRepository users,
 			TimesheetRepository timesheets, PtoRequestRepository pto, PracticeRoles practiceRoles, PayRateRepository payRates,
 			RolePermissions rolePermissions, PolicyResolver policies, HolidayRepository holidays,
-			com.crm.crm_backend.timeclock.infrastructure.PayPeriodRepository payPeriods) {
+			com.crm.crm_backend.timeclock.infrastructure.PayPeriodRepository payPeriods,
+			com.crm.crm_backend.billing.application.EntitlementService entitlements) {
+		this.entitlements = entitlements;
 		this.payPeriods = payPeriods;
 		this.policies = policies;
 		this.holidays = holidays;
@@ -91,6 +94,11 @@ public class TcSupport implements com.crm.crm_backend.shared.security.OwnTimeTra
 		this.users = users;
 		this.timesheets = timesheets;
 		this.pto = pto;
+	}
+
+	/** For background jobs: is Time Clock part of the practice's plan now? */
+	public boolean moduleOn(UUID org) {
+		return entitlements.works(org, com.crm.crm_backend.billing.domain.BillingModule.TIME_CLOCK);
 	}
 
 	/* ── Access ─────────────────────────────────────────────────────── */
