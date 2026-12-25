@@ -11,11 +11,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,8 +42,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Availity's Coverages API on Availity Extend (build.api.availity.com). A check is sent as JSON, then Availity asks the insurer, and we look
- * again until the answer is there. Every insurer has its own rules for what it needs; they come from Availity's Configurations API, and we
- * send only that. Patient details are never written to the log.
+ * again until the answer is there. We send the basics; when Availity says an insurer needs more, only that is added. Patient details are
+ * never written to the log.
  */
 @Component
 public class AvailityClient implements EligibilityClient {
@@ -60,8 +62,10 @@ public class AvailityClient implements EligibilityClient {
 
 	/** One sign-in per account: a practice's checks never use another one's. */
 	private final Map<Keys, Session> sessions = new ConcurrentHashMap<>();
-	/** The insurers and their rules, by Availity address. The same for every account. */
-	private final Map<String, InsurerList> lists = new ConcurrentHashMap<>();
+	/** The insurers of each account: which ones it may ask depends on its contract. */
+	private final Map<Keys, InsurerList> lists = new ConcurrentHashMap<>();
+	/** What an insurer asked for besides the basics, by payer ID, so its next check has it from the start. */
+	private final Map<String, Set<String>> extras = new ConcurrentHashMap<>();
 
 	private record Keys(String clientId, String clientSecret, String scope) {
 	}
@@ -72,12 +76,8 @@ public class AvailityClient implements EligibilityClient {
 	}
 
 	private static class InsurerList {
-		private volatile Map<String, Insurer> insurers = Map.of();
+		private volatile List<Payer> insurers = List.of();
 		private volatile Instant at = Instant.EPOCH;
-	}
-
-	/** rules: what this insurer allows and needs, by field name. */
-	private record Insurer(String id, String name, JsonNode rules) {
 	}
 
 	public AvailityClient(String tokenUrl, long pollMs, long patienceSeconds) {
@@ -162,18 +162,7 @@ public class AvailityClient implements EligibilityClient {
 			return Answer.problem("OFF", "Insurance checks are turned off.", false);
 		}
 		try {
-			Map<String, String> form;
-			if (a.live()) {
-				Insurer insurer = insurer(a, q.payerId());
-				form = form(q, insurer == null ? null : insurer.rules());
-				String lacking = lacking(form, insurer);
-				if (lacking != null) {
-					return Answer.problem("FIELDS", "This insurer also needs: " + lacking + ".", false);
-				}
-			} else {
-				form = demo(q.payerId()); // never anything about the patient
-			}
-			return ask(a, form, q);
+			return a.live() ? real(a, q) : ask(a, demo(q.payerId()), q); // test mode: never anything about the patient
 		} catch (RefusedException ex) {
 			log.error("The eligibility check did not go through to Availity; the reason is in the error just before this one.");
 			return Answer.problem("KEY", a.own() && !ex.blocked
@@ -222,10 +211,6 @@ public class AvailityClient implements EligibilityClient {
 		return f;
 	}
 
-	/** Availity Extend's field names, and the older names the insurers' rules still use. */
-	private static final Map<String, String> RULE_NAMES = Map.of("payerIdentifier", "payerId", "memberIdentifier", "memberId", "providerTaxIdentifier", "providerTaxId",
-			"subscriberRelationshipCode", "subscriberRelationship", "serviceTypes", "serviceType", "submitterIdentifier", "submitterId", "placeOfServiceCode", "placeOfService");
-
 	private static final String COVERAGES = "/api/v1/coverages";
 
 	private static final List<Payer> SANDBOX_INSURERS = List.of(new Payer("EGCH01", "Evergreen Choice Health (sandbox, active)"),
@@ -256,6 +241,12 @@ public class AvailityClient implements EligibilityClient {
 			}
 			if (n == null || res.statusCode() >= 300) {
 				log.warn("Eligibility check refused: HTTP {}", res.statusCode());
+				if (a.live() && n != null && res.statusCode() == 400) {
+					Set<String> missing = missing(n.path("errors"));
+					if (!missing.isEmpty()) {
+						throw new MissingException(missing);
+					}
+				}
 				JsonNode first = n == null ? null : n.path("errors").path(0);
 				return first == null || first.isMissingNode()
 						? Answer.problem(String.valueOf(res.statusCode()), "Availity did not accept this check. Choose the insurance company from the list again.", false)
@@ -290,11 +281,55 @@ public class AvailityClient implements EligibilityClient {
 		return Math.max(1, Math.min(wait, left));
 	}
 
-	/** Always the basics; the rest only when this insurer asks for it. */
-	private static Map<String, String> form(Question q, JsonNode rules) {
+	/** Sends the basics. When Availity says this insurer needs more, sends it once more with that, if we have it. */
+	private Answer real(Account a, Question q) throws IOException, InterruptedException {
+		Map<String, String> have = extra(q);
+		for (boolean again = false;; again = true) {
+			Map<String, String> form = form(q);
+			extras.getOrDefault(q.payerId(), Set.of()).forEach(name -> {
+				if (have.get(name) != null) {
+					form.put(name, have.get(name));
+				}
+			});
+			try {
+				return ask(a, form, q);
+			} catch (MissingException ex) {
+				List<String> lacking = ex.fields.stream().filter(name -> have.get(name) == null || form.containsKey(name)).toList();
+				if (again || !lacking.isEmpty()) {
+					return Answer.problem("FIELDS", "This insurer also needs: "
+							+ (lacking.isEmpty() ? ex.fields : lacking).stream().map(name -> WORDS.getOrDefault(name, name)).sorted().collect(Collectors.joining(", ")) + ".", false);
+				}
+				extras.computeIfAbsent(q.payerId(), x -> ConcurrentHashMap.newKeySet()).addAll(ex.fields);
+			}
+		}
+	}
+
+	/** Availity did not send the check to the insurer, because these fields are missing. */
+	private static class MissingException extends RuntimeException {
+		private final transient Set<String> fields;
+
+		MissingException(Set<String> fields) {
+			this.fields = fields;
+		}
+	}
+
+	/** The fields a refusal says are missing; empty when anything else is wrong too. */
+	private static Set<String> missing(JsonNode errors) {
+		Set<String> fields = new LinkedHashSet<>();
+		for (JsonNode e : errors) {
+			if (!"REQUIRED_FIELD_MISSING".equals(text(e, "code")) || !WORDS.containsKey(text(e, "field"))) {
+				return Set.of();
+			}
+			fields.add(text(e, "field"));
+		}
+		return fields;
+	}
+
+	private static Map<String, String> form(Question q) {
 		Map<String, String> f = new LinkedHashMap<>();
 		f.put("payerIdentifier", q.payerId());
 		f.put("providerNpi", q.npi());
+		f.put("providerLastName", practice(q.practiceName()));
 		f.put("memberIdentifier", q.memberId());
 		f.put("patientLastName", q.patient().last());
 		f.put("patientFirstName", q.patient().first());
@@ -305,50 +340,34 @@ public class AvailityClient implements EligibilityClient {
 		// Insurers answer reliably for today and up to the end of this month
 		boolean soon = q.visitOn() != null && q.visitOn().isAfter(today) && q.visitOn().withDayOfMonth(1).equals(today.withDayOfMonth(1));
 		f.put("asOfDate", (soon ? q.visitOn() : today).toString());
-		if (rules != null && rules.isObject()) {
-			f.keySet().removeIf(name -> !"payerIdentifier".equals(name) && rule(rules, name).path("allowed").isBoolean() && !rule(rules, name).path("allowed").asBoolean());
-			Map<String, String> more = new LinkedHashMap<>();
-			more.put("providerLastName", q.practiceName());
-			more.put("providerTaxIdentifier", q.taxId());
-			String sex = q.patient().gender();
-			more.put("patientGender", "F".equals(sex) ? "Female" : "M".equals(sex) ? "Male" : sex);
-			more.put("patientState", q.patient().state());
-			more.put("groupNumber", q.groupNumber());
-			more.forEach((name, value) -> {
-				if (value != null && needed(rule(rules, name))) {
-					int max = rule(rules, name).path("maxLength").asInt(0);
-					f.put(name, max > 0 && value.length() > max ? value.substring(0, max) : value);
-				}
-			});
-		}
 		return f;
 	}
 
-	private static JsonNode rule(JsonNode rules, String field) {
-		JsonNode r = rules.path(field);
-		return r.isMissingNode() ? rules.path(RULE_NAMES.getOrDefault(field, field)) : r;
+	/** What we can add when an insurer asks for it. */
+	private static Map<String, String> extra(Question q) {
+		Map<String, String> f = new HashMap<>();
+		f.put("providerTaxIdentifier", q.taxId());
+		String sex = q.patient().gender();
+		f.put("patientGender", "F".equals(sex) ? "Female" : "M".equals(sex) ? "Male" : null);
+		f.put("patientState", q.patient().state());
+		f.put("groupNumber", q.groupNumber());
+		return f;
 	}
 
-	/** Needed in every case. Rules that depend on other fields are left to Availity, which says what is missing. */
-	private static boolean needed(JsonNode rule) {
-		return rule.path("required").asBoolean(false) && !rule.path("requiredWhen").isObject() && !rule.path("notRequiredWhen").isObject();
+	/** The practice name with only the characters Availity takes, at most 60. */
+	private static String practice(String name) {
+		String n = Normalizer.normalize(name == null ? "" : name, Normalizer.Form.NFD).replaceAll("\\p{M}", "").replace('\u2019', '\'')
+				.replaceAll("[^a-zA-Z0-9 &,.'()/+-]", " ").replaceAll("-{2,}", "-").replaceAll("\\s+", " ").replaceAll("^[\\s-]+", "").trim();
+		n = n.length() > 60 ? n.substring(0, 60).trim() : n;
+		return n.isEmpty() ? "Medical Practice" : n;
 	}
 
 	private static final Map<String, String> WORDS = Map.ofEntries(Map.entry("providerTaxIdentifier", "practice tax ID (Integrations page)"),
-			Map.entry("providerLastName", "practice name"), Map.entry("patientGender", "patient's sex (female or male)"),
+			Map.entry("patientGender", "patient's sex (female or male)"),
 			Map.entry("patientState", "patient's state, 2 letters"), Map.entry("groupNumber", "group number"), Map.entry("patientSSN", "patient's Social Security number"),
-			Map.entry("submitterIdentifier", "submitter ID"), Map.entry("payerAssignedProviderId", "the number this insurer gave the practice"),
+			Map.entry("submitterIdentifier", "submitter ID"), Map.entry("payerAssignedProviderIdentifier", "the number this insurer gave the practice"),
 			Map.entry("providerZipCode", "practice ZIP code"), Map.entry("providerState", "practice state"), Map.entry("providerCity", "practice city"),
 			Map.entry("providerSpecialty", "provider specialty"), Map.entry("placeOfServiceCode", "place of service"), Map.entry("cardIssueDate", "date on the insurance card"));
-
-	private static String lacking(Map<String, String> form, Insurer insurer) {
-		if (insurer == null) {
-			return null;
-		}
-		String list = WORDS.keySet().stream().filter(name -> !form.containsKey(name) && needed(rule(insurer.rules(), name))).map(WORDS::get).sorted()
-				.collect(Collectors.joining(", "));
-		return list.isEmpty() ? null : list;
-	}
 
 	// ── reading the answer ──────────────────────────────────────────────
 
@@ -531,51 +550,37 @@ public class AvailityClient implements EligibilityClient {
 
 	// ── insurers ────────────────────────────────────────────────────────
 
-	/** Every insurer Availity can ask, with its rules. Kept for a day. */
-	private Map<String, Insurer> insurers(Account a) throws IOException, InterruptedException {
-		InsurerList list = list(a);
-		if (list.at.plus(LIST_AGE).isAfter(Instant.now())) {
-			return list.insurers;
-		}
+	/** Every insurer this account can ask about coverage. Kept for a day. */
+	private List<Payer> insurers(Account a) throws IOException, InterruptedException {
+		InsurerList list = lists.computeIfAbsent(keys(a), x -> new InsurerList());
 		synchronized (list) {
 			if (list.at.plus(LIST_AGE).isAfter(Instant.now())) {
 				return list.insurers;
 			}
-			Map<String, Insurer> all = new LinkedHashMap<>();
+			Map<String, Payer> all = new LinkedHashMap<>();
 			int seen = 0;
-			for (int page = 0; page < 100; page++) {
-				HttpResponse<String> res = send(a, "GET", "/configurations?type=270&limit=50&offset=" + seen, null);
+			for (int page = 0; page < 200; page++) {
+				HttpResponse<String> res = send(a, "GET", "/api/v1/payer-list?transactionType=270&availability=available&limit=100&offset=" + seen, null);
 				JsonNode n = res.statusCode() == 200 ? read(res.body()) : null;
 				if (n == null) {
 					log.warn("The insurer list was not loaded: HTTP {}", res.statusCode());
 					throw new IOException("insurer list");
 				}
-				int before = all.size();
-				for (JsonNode x : n.path("configurations")) {
-					seen++;
-					if (!text(x, "payerId").isEmpty()) {
-						all.put(text(x, "payerId"), new Insurer(text(x, "payerId"), CrmSupport.truncate(text(x, "payerName"), 150), x.path("elements")));
+				for (JsonNode x : n.path("payers")) {
+					String id = text(x, "payerIdentifier");
+					String name = text(x, "displayName").isEmpty() ? text(x, "name") : text(x, "displayName");
+					if (!id.isEmpty()) {
+						all.put(id, new Payer(id, CrmSupport.truncate(name.isEmpty() ? id : name, 150)));
 					}
 				}
-				if (all.size() == before || seen >= n.path("totalCount").asInt(0)) {
+				seen += n.path("payers").size();
+				if (n.path("payers").isEmpty() || seen >= n.path("totalCount").asInt(0)) {
 					break;
 				}
 			}
-			list.insurers = all;
+			list.insurers = List.copyOf(all.values());
 			list.at = Instant.now();
-			return all;
-		}
-	}
-
-	private InsurerList list(Account a) {
-		return lists.computeIfAbsent(a.base(), x -> new InsurerList());
-	}
-
-	private Insurer insurer(Account a, String id) throws InterruptedException {
-		try {
-			return insurers(a).get(id);
-		} catch (IOException ex) {
-			return list(a).insurers.get(id); // yesterday's rules, or none: Availity checks the fields too
+			return list.insurers;
 		}
 	}
 
@@ -587,9 +592,9 @@ public class AvailityClient implements EligibilityClient {
 			return SANDBOX_INSURERS.stream().filter(p -> p.name().toLowerCase(Locale.ROOT).contains(q) || p.id().equalsIgnoreCase(query)).toList();
 		}
 		try {
-			return insurers(a).values().stream().filter(i -> i.name().toLowerCase(Locale.ROOT).contains(q) || i.id().equalsIgnoreCase(query))
-					.sorted(Comparator.comparing((Insurer i) -> !i.name().toLowerCase(Locale.ROOT).startsWith(q)).thenComparing(i -> i.name().toLowerCase(Locale.ROOT)))
-					.limit(15).map(i -> new Payer(i.id(), i.name())).toList();
+			return insurers(a).stream().filter(i -> i.name().toLowerCase(Locale.ROOT).contains(q) || i.id().equalsIgnoreCase(query))
+					.sorted(Comparator.comparing((Payer i) -> !i.name().toLowerCase(Locale.ROOT).startsWith(q)).thenComparing(i -> i.name().toLowerCase(Locale.ROOT)))
+					.limit(15).toList();
 		} catch (InterruptedException ex) {
 			Thread.currentThread().interrupt();
 		} catch (IOException | RefusedException ex) {

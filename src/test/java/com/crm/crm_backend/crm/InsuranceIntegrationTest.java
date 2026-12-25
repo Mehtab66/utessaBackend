@@ -67,11 +67,13 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 	private static final String WAITING = """
 			{"id":"77","status":"In Progress","statusCode":"0"}""";
 	private static final String INSURERS = """
-			{"totalCount":4,"count":4,"configurations":[
-			 {"payerId":"AETNA","payerName":"AETNA","elements":{"providerNpi":{"allowed":true,"required":true},"patientGender":{"allowed":true,"required":false}}},
-			 {"payerId":"AETBH","payerName":"AETNA BETTER HEALTH","elements":{"providerTaxId":{"allowed":true,"required":true},"providerLastName":{"allowed":true,"required":true,"maxLength":5},
-			  "asOfDate":{"allowed":false}}},
-			 {"payerId":"CIGNA","payerName":"CIGNA","elements":{}},{"payerId":"MCDTX","payerName":"MEDICAID TX","elements":{}}]}""";
+			{"totalCount":4,"count":2,"offset":0,"limit":100,"payers":[
+			 {"payerIdentifier":"AETNA","displayName":"AETNA","name":"AETNA INC"},{"payerIdentifier":"AETBH","displayName":"AETNA BETTER HEALTH","name":"AETNA BETTER HEALTH"}]}""";
+	private static final String MORE_INSURERS = """
+			{"totalCount":4,"count":2,"offset":2,"limit":100,"payers":[
+			 {"payerIdentifier":"CIGNA","displayName":"","name":"CIGNA"},{"payerIdentifier":"MCDTX","displayName":"MEDICAID TX","name":"MEDICAID TX"}]}""";
+	private static final String NEEDS_TAX_ID = """
+			{"statusCode":400,"errors":[{"field":"providerTaxIdentifier","code":"REQUIRED_FIELD_MISSING","errorMessage":"Tax ID is required"}]}""";
 
 	private static final HttpServer server = start();
 	private static final List<String> asked = new CopyOnWriteArrayList<>();
@@ -110,8 +112,8 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 					signIns.add(body);
 					status = tokenCode;
 					out = "{\"access_token\":\"" + body.replaceAll(".*client_id=([^&]*).*", "$1") + "\",\"expires_in\":300}";
-				} else if (path.contains("/configurations")) {
-					out = INSURERS;
+				} else if (path.contains("/api/v1/payer-list?transactionType=270&")) {
+					out = path.endsWith("offset=0") ? INSURERS : MORE_INSURERS;
 				} else if (tokenEnded) {
 					tokenEnded = false;
 					status = 401;
@@ -124,8 +126,9 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 				} else {
 					bearers.add(x.getRequestHeaders().getFirst("Authorization"));
 					asked.add(x.getRequestMethod() + " " + path + " " + body + " " + x.getRequestHeaders().getFirst("X-Api-Mock-Scenario-ID"));
-					out = waiting > 0 ? WAITING : reply;
-					status = waiting > 0 ? 202 : code;
+					boolean lacks = body.contains("\"AETBH\"") && !body.contains("providerTaxIdentifier");
+					out = lacks ? NEEDS_TAX_ID : waiting > 0 ? WAITING : reply;
+					status = lacks ? 400 : waiting > 0 ? 202 : code;
 					waiting--;
 				}
 				byte[] bytes = out.getBytes(StandardCharsets.UTF_8);
@@ -190,7 +193,7 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(asked.get(0)).startsWith("POST /api/v1/coverages ").contains("\"payerIdentifier\":\"AETNA\"").contains("\"providerNpi\":\"" + NPI + "\"")
 				.contains("\"memberIdentifier\":\"W1\"").contains("\"patientFirstName\":\"Ann\"").contains("\"patientLastName\":\"Poe\"")
 				.contains("\"patientBirthDate\":\"1980-02-03\"").contains("\"subscriberRelationshipCode\":\"18\"").contains("\"serviceTypes\":[\"30\"]")
-				.contains("\"asOfDate\":\"" + LocalDate.now() + "\"").doesNotContain("patientGender").endsWith(" null");
+				.contains("\"asOfDate\":\"" + LocalDate.now() + "\"").containsPattern("\"providerLastName\":\"[^\"]+\"").doesNotContain("patientGender").endsWith(" null");
 		assertThat(asked.get(1)).startsWith("GET /api/v1/coverages/77");
 		assertThat(asked).noneMatch(a -> a.startsWith("DELETE"));
 
@@ -383,17 +386,25 @@ class InsuranceIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(found).hasSize(2);
 		assertThat(found.at("/0/id").asText()).isEqualTo("AETNA");
 
+		assertThat(ok(get(I + "/payers").param("q", "cigna"), null).at("/0/id").asText()).isEqualTo("CIGNA"); // from the second page
+
 		npi(false, false);
 		Ref r = incoming("Jon", "W12");
 		insure(r, "PRIMARY", "Aetna Better Health", "AETBH", "W12");
 		check(r);
-		assertThat(asked).isEmpty(); // nothing leaves before everything is there
+		assertThat(asked).hasSize(1); // Availity said what is missing, and we don't have it
 		assertThat(info(r).at("/checks/0/errorText").asText()).contains("practice tax ID");
 		refused(400, put(I + "/settings"), "{\"npi\":\"" + NPI + "\",\"taxId\":\"12\",\"onAccept\":false,\"beforeVisit\":false}");
 		ok(put(I + "/settings"), "{\"npi\":\"" + NPI + "\",\"taxId\":\"12-3456789\",\"onAccept\":false,\"beforeVisit\":false}");
+		asked.clear();
 		check(r);
-		// The insurer's rules use the older names (providerTaxId); the check uses Availity Extend's (providerTaxIdentifier)
-		assertThat(asked.get(0)).contains("\"providerTaxIdentifier\":\"123456789\"").doesNotContain("asOfDate").containsPattern("\"providerLastName\":\"[^\"]{1,5}\"");
+		assertThat(asked).hasSize(2); // refused without the tax ID, then sent with it
+		assertThat(asked.get(0)).doesNotContain("providerTaxIdentifier");
+		assertThat(asked.get(1)).contains("\"providerTaxIdentifier\":\"123456789\"");
+		assertThat(info(r).at("/checks/0/outcome").asText()).isEqualTo("ACTIVE");
+		asked.clear();
+		check(r);
+		assertThat(asked).hasSize(1); // remembered for this insurer
 	}
 
 	@Test
