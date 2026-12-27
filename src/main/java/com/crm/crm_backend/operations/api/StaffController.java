@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.crm.crm_backend.operations.api.dto.StaffDtos.CredentialChangeResponse;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffRequest;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffResponse;
 import com.crm.crm_backend.operations.application.StaffService;
@@ -53,6 +54,11 @@ public class StaffController {
 			@Valid @RequestBody StaffRequest request
 	) {
 		return staffService.update(principal, id, request, false);
+	}
+
+	@GetMapping("/{id}/credential-history")
+	public List<CredentialChangeResponse> credentialHistory(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return staffService.credentialHistory(principal, id, false);
 	}
 
 	@DeleteMapping("/{id}")

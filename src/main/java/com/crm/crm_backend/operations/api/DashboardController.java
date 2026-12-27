@@ -3,6 +3,7 @@ package com.crm.crm_backend.operations.api;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.crm.crm_backend.operations.api.dto.DashboardSummaryResponse;
@@ -20,7 +21,7 @@ public class DashboardController {
 	}
 
 	@GetMapping("/summary")
-	public DashboardSummaryResponse summary(@AuthenticationPrincipal UserPrincipal principal) {
-		return dashboardService.summary(principal);
+	public DashboardSummaryResponse summary(@AuthenticationPrincipal UserPrincipal principal, @RequestParam(required = false) String tz) {
+		return dashboardService.summary(principal, tz);
 	}
 }

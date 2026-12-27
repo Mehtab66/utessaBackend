@@ -21,6 +21,12 @@ public class FileEncryptionJob {
 	private static final Logger log = LoggerFactory.getLogger(FileEncryptionJob.class);
 	private static final int BATCH = 10;
 
+	private record Files(String table, String id, String data) {
+	}
+
+	private static final List<Files> FILES = List.of(new Files("crm_faxes", "id", "file_data"), new Files("crm_referral_documents", "id", "file_data"),
+			new Files("ops_file_blobs", "file_id", "data"), new Files("ops_disclosures", "id", "answers"));
+
 	private final JdbcTemplate jdbc;
 	private final FileCipher cipher;
 	private final TransactionTemplate tx;
@@ -33,7 +39,7 @@ public class FileEncryptionJob {
 	}
 
 	@ScheduledJob(key = "file-encryption", name = "File encryption", group = "Patient Access", every = "${files.encrypt-interval-ms:15000}",
-			about = "Encrypts older fax and referral files. Does nothing once all are done.")
+			about = "Encrypts older fax, referral and Operations files (document vault, vendors, library) and disclosure answers. Does nothing once all are done.")
 	public void scheduled() {
 		if (!finished && cipher.enabled()) {
 			run();
@@ -43,8 +49,8 @@ public class FileEncryptionJob {
 	/** New files are always encrypted, so once nothing is left this never has to look again. */
 	public int run() {
 		int done = 0;
-		for (String table : List.of("crm_faxes", "crm_referral_documents")) {
-			Integer n = tx.execute(s -> batch(table));
+		for (Files files : FILES) {
+			Integer n = tx.execute(s -> batch(files));
 			done += n == null ? 0 : n;
 		}
 		JobRun.ok(done);
@@ -56,12 +62,12 @@ public class FileEncryptionJob {
 		return done;
 	}
 
-	private int batch(String table) {
-		List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, file_data FROM " + table
-				+ " WHERE file_data IS NOT NULL AND substring(file_data FROM 1 FOR 5) <> ? LIMIT " + BATCH + " FOR UPDATE SKIP LOCKED",
+	private int batch(Files f) {
+		List<Map<String, Object>> rows = jdbc.queryForList("SELECT " + f.id() + " AS id, " + f.data() + " AS data FROM " + f.table()
+				+ " WHERE " + f.data() + " IS NOT NULL AND substring(" + f.data() + " FROM 1 FOR 5) <> ? LIMIT " + BATCH + " FOR UPDATE SKIP LOCKED",
 				(Object) FileCipher.MAGIC);
 		for (Map<String, Object> r : rows) {
-			jdbc.update("UPDATE " + table + " SET file_data = ? WHERE id = ?", cipher.encrypt((byte[]) r.get("file_data")), r.get("id"));
+			jdbc.update("UPDATE " + f.table() + " SET " + f.data() + " = ? WHERE " + f.id() + " = ?", cipher.encrypt((byte[]) r.get("data")), r.get("id"));
 		}
 		return rows.size();
 	}

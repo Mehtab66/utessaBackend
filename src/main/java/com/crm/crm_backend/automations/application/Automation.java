@@ -10,6 +10,12 @@ public enum Automation {
 	CREDENTIALS("credentials", BillingModule.OPERATIONS, "creds", true, "Licenses and credentials expiring",
 			"Every morning at 7:00. Reminds 90, 60, 30, 14, 7 and 1 days before, on the day, and then once a week. Providers with a login hear about their own items.",
 			"Owner and people who manage compliance"),
+	PAYER_FOLLOW_UPS("payer-follow-ups", BillingModule.OPERATIONS, "creds", true, "Payer applications that need action",
+			"Every morning at 7:00. Tells once, then once a week, when a payer denied an application or asked for information, a follow-up is late, or an application waits longer than usual. The person it is assigned to hears; the people below hear about the rest.",
+			"Owner and people who manage compliance"),
+	OFFICIAL_CHECKS("official-checks", BillingModule.OPERATIONS, "creds", true, "Exclusion and NPI checks to review",
+			"Every morning at 7:00. Tells once, then once a week, when someone may be on the OIG or SAM.gov exclusion list, or the NPI registry shows a problem. The checks themselves always run.",
+			"Owner and people who manage compliance"),
 	VENDORS("vendors", BillingModule.OPERATIONS, "vendors", true, "Vendor contracts and unsigned BAAs",
 			"Every morning at 7:00. Warns 60, 30 and 7 days before a contract ends, and once a week while a BAA is not signed.",
 			"Owner and people who manage vendors"),
@@ -22,6 +28,9 @@ public enum Automation {
 	EXPIRED_ON_SCHEDULE("expired-on-schedule", BillingModule.OPERATIONS, "tcadmin", true, "Expired license on the schedule",
 			"Every morning at 7:15. Warns when a provider has a shift in the next 7 days without a valid license or DEA. It never changes a shift.",
 			"People who manage time and schedules"),
+	VISITS_NOT_IN_NETWORK("visits-not-in-network", BillingModule.OPERATIONS, "creds", true, "Booked visits not in network",
+			"Checked every 10 minutes. Tells once when a payer denied or ended an approval and patients with that insurance are booked with the provider. The person the application is assigned to hears; the people below hear about the rest. It never changes a visit.",
+			"Owner and people who manage compliance"),
 	VISITS_TIME_OFF("visits-time-off", BillingModule.TIME_CLOCK, "appointments", true, "Visits booked during time off",
 			"Checked every hour. Warns when visits are booked on days a provider has approved time off.",
 			"People who manage appointments"),
@@ -70,7 +79,7 @@ public enum Automation {
 		return switch (this) {
 			case CREDENTIAL_TASKS -> BillingModule.PROJECTS;
 			case EXPIRED_ON_SCHEDULE -> BillingModule.TIME_CLOCK;
-			case VISITS_TIME_OFF -> BillingModule.CRM;
+			case VISITS_TIME_OFF, VISITS_NOT_IN_NETWORK -> BillingModule.CRM;
 			default -> null;
 		};
 	}

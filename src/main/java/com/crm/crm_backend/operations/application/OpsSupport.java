@@ -114,4 +114,13 @@ public class OpsSupport {
 	public static List<Map<String, Object>> copy(List<Map<String, Object>> list) {
 		return list == null ? new ArrayList<>() : new ArrayList<>(list);
 	}
+
+	/** The time zone of the browser, or the server's when it is missing or unknown. */
+	public static java.time.ZoneId zone(String tz) {
+		try {
+			return tz == null ? java.time.ZoneId.systemDefault() : java.time.ZoneId.of(tz);
+		} catch (java.time.DateTimeException ex) {
+			return java.time.ZoneId.systemDefault();
+		}
+	}
 }

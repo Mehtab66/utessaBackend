@@ -274,7 +274,7 @@ public class InsuranceService {
 	}
 
 	/** The last digit of an NPI is a check digit (Luhn, with 80840 in front). */
-	static boolean validNpi(String npi) {
+	public static boolean validNpi(String npi) {
 		if (!npi.matches("[12]\\d{9}")) {
 			return false;
 		}

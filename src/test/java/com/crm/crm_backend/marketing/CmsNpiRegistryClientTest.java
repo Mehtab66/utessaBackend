@@ -2,6 +2,8 @@ package com.crm.crm_backend.marketing;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import com.crm.crm_backend.marketing.api.dto.MktDtos.NpiResult;
@@ -54,6 +56,29 @@ class CmsNpiRegistryClientTest {
 		assertThat(r.otherNames()).containsExactly("Lakeside Cardiology");
 		assertThat(r.enumerationDate()).isEqualTo("2007-07-02");
 		assertThat(r.status()).isEqualTo("Active");
+	}
+
+	@Test
+	void givesACompanyFormTheExactNameAndTheMailingAddressInParts() throws Exception {
+		var c = CmsNpiRegistryClient.map(json.readTree(GROUP.replace("\"primary\":true,", "\"primary\":true,\"code\":\"207RC0000X\","))).company();
+		assertThat(c.legalName()).isEqualTo("LAKESIDE HEART GROUP SC");
+		assertThat(c.taxonomyCode()).isEqualTo("207RC0000X");
+		assertThat(List.of(c.street(), c.city(), c.state(), c.zip())).containsExactly("PO Box 22", "Chicago", "IL", "60622-1234");
+		assertThat(c.suite()).isNull();
+		assertThat(c.phone()).isNull();
+		assertThat(CmsNpiRegistryClient.map(json.readTree(COUNSELOR)).company()).isNull();
+		var abroad = CmsNpiRegistryClient.map(json.readTree(GROUP.replace("\"MAILING\",", "\"MAILING\",\"country_code\":\"CA\","))).company();
+		assertThat(abroad.legalName()).isEqualTo("LAKESIDE HEART GROUP SC");
+		assertThat(abroad.street()).isNull();
+		assertThat(CmsNpiRegistryClient.map(json.readTree(GROUP.replace("1431 N WESTERN AVE", "200 1ST ST SW"))).street()).isEqualTo("200 1st St SW");
+	}
+
+	@Test
+	void givesAProviderFormTheNameInParts() throws Exception {
+		var p = CmsNpiRegistryClient.map(json.readTree(COUNSELOR.replace("\"SAM\"", "\"MARY ANN\"").replace("\"LEE\"", "\"O'NEIL-SMITH\",\"middle_name\":\"C\""))).person();
+		assertThat(List.of(p.firstName(), p.middleName(), p.lastName())).containsExactly("Mary Ann", "C", "O'Neil-Smith");
+		assertThat(CmsNpiRegistryClient.map(json.readTree(COUNSELOR)).person().middleName()).isNull();
+		assertThat(CmsNpiRegistryClient.map(json.readTree(GROUP)).person()).isNull();
 	}
 
 	@Test

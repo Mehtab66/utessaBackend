@@ -168,11 +168,23 @@ public class StaffMember extends BaseTenantEntity {
 	@Column(name = "caqh_id")
 	private String caqhId;
 
+	/** The last day the provider confirmed their CAQH profile. */
+	@Column(name = "caqh_attested_on")
+	private LocalDate caqhAttestedOn;
+
+	/** 120, or 180 for providers who practice in Illinois. */
+	@Column(name = "caqh_cycle_days", nullable = false)
+	private int caqhCycleDays = 120;
+
 	@Column(name = "license_type")
 	private String licenseType;
 
 	@Column(name = "license_number")
 	private String licenseNumber;
+
+	/** Two-letter state that gave the license. */
+	@Column(name = "license_state")
+	private String licenseState;
 
 	@Column(name = "license_expires_on")
 	private LocalDate licenseExpiresOn;

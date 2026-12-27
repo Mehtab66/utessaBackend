@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.crm_backend.operations.api.dto.StaffDtos.CredentialChangeResponse;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffRequest;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffResponse;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
@@ -21,9 +22,13 @@ import com.crm.crm_backend.shared.tenant.TenantContext;
 public class StaffService {
 
 	private final StaffMemberRepository repository;
+	private final CredentialHistory history;
+	private final OpsSupport ops;
 
-	public StaffService(StaffMemberRepository repository) {
+	public StaffService(StaffMemberRepository repository, CredentialHistory history, OpsSupport ops) {
 		this.repository = repository;
+		this.history = history;
+		this.ops = ops;
 	}
 
 	@Transactional(readOnly = true)
@@ -48,8 +53,18 @@ public class StaffService {
 	public StaffResponse update(UserPrincipal principal, UUID id, StaffRequest request, boolean forceProvider) {
 		StaffMember member = require(id, forceProvider);
 		RoleGuard.requireOrgAccess(principal, forceProvider ? "creds" : "staff");
+		var before = CredentialHistory.snapshot(member);
+		String deaBefore = member.getDeaNumber();
 		apply(member, request, forceProvider);
+		history.save(member, before, deaBefore, ops.actorName(principal));
 		return toResponse(repository.save(member));
+	}
+
+	/** Who changed this person's credentials, newest first. */
+	@Transactional(readOnly = true)
+	public List<CredentialChangeResponse> credentialHistory(UserPrincipal principal, UUID id, boolean provider) {
+		RoleGuard.requireOrgAccess(principal, provider ? "creds" : "staff");
+		return history.of(TenantContext.requireOrganizationId(), require(id, provider).getId());
 	}
 
 	@Transactional
@@ -121,6 +136,7 @@ public class StaffService {
 		m.setCaqhId(blankToNull(r.caqhId()));
 		m.setLicenseType(blankToNull(r.licenseType()));
 		m.setLicenseNumber(blankToNull(r.licenseNumber()));
+		m.setLicenseState(blankToNull(r.licenseState()));
 		m.setLicenseExpiresOn(r.licenseExpiresOn());
 		m.setLocation(blankToNull(r.location()));
 		m.setStartDate(r.startDate());
@@ -148,11 +164,11 @@ public class StaffService {
 				m.getAccessRole(), m.isCreateLogin(), m.getSpecialty(), m.getSubspecialty(), m.getBoardStatus(),
 				m.getBoardName(), m.getBoardExpiresOn(), m.getPopulationFocus(), m.getSupervisorName(),
 				m.getNpi(), m.getDeaNumber(), m.getDeaExpiresOn(), m.getTaxonomyCode(), m.getCaqhId(),
-				m.getLicenseType(), m.getLicenseNumber(), m.getLicenseExpiresOn(), m.getLocation(), m.getStartDate(),
+				m.getLicenseType(), m.getLicenseNumber(), m.getLicenseState(), m.getLicenseExpiresOn(), m.getLocation(), m.getStartDate(),
 				m.getTermDate(), m.getLastDayWorked(), m.getSeparationType(), m.getRehireEligibility(),
 				m.getSeparationNotes(), m.getNotes(),
 				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(),
-				m.getCreatedAt(), m.getUpdatedAt()
+				m.getCreatedAt(), m.getUpdatedAt(), RequiredDocuments.of(m)
 		);
 	}
 

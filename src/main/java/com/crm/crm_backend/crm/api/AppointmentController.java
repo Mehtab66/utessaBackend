@@ -22,7 +22,9 @@ import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentRequest;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentResponse;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentStatusRequest;
 import com.crm.crm_backend.crm.application.AppointmentService;
+import com.crm.crm_backend.crm.api.dto.AppointmentDtos.BillingCheckRequest;
 import com.crm.crm_backend.crm.domain.AppointmentStatus;
+import com.crm.crm_backend.operations.application.BillingCheck;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 import jakarta.validation.Valid;
@@ -53,6 +55,25 @@ public class AppointmentController {
 	@ResponseStatus(HttpStatus.CREATED)
 	public AppointmentResponse create(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody AppointmentRequest request) {
 		return service.create(principal, request);
+	}
+
+	/** Is this provider approved with the patient's insurance on that day? A POST, so no patient details are in the address. */
+	@PostMapping("/billing-check")
+	public BillingCheck.Answer billingCheck(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody BillingCheckRequest request) {
+		return service.billingCheck(principal, request);
+	}
+
+	/** The billing check of the coming visits between two times. {@code on} false: the practice has nothing to check with. */
+	@GetMapping("/billing-checks")
+	public BillingCheck.VisitChecks billingChecks(@AuthenticationPrincipal UserPrincipal principal, @RequestParam Instant from, @RequestParam Instant to,
+			@RequestParam(required = false) String tz) {
+		return service.billingChecks(principal, from, to, tz);
+	}
+
+	/** The practice's own payers, for the insurance fields. Empty when it does not keep them in Utessa. */
+	@GetMapping("/payers")
+	public List<String> payers(@AuthenticationPrincipal UserPrincipal principal) {
+		return service.payerNames(principal);
 	}
 
 	@PutMapping("/{id}")

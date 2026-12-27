@@ -11,10 +11,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.crm.crm_backend.marketing.api.dto.MktDtos.NpiCompany;
+import com.crm.crm_backend.marketing.api.dto.MktDtos.NpiPerson;
 import com.crm.crm_backend.marketing.api.dto.MktDtos.NpiResult;
 import com.crm.crm_backend.marketing.api.dto.MktDtos.NpiSpecialty;
 import com.crm.crm_backend.shared.exception.ApiException;
@@ -27,6 +30,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  */
 @Component
 public class CmsNpiRegistryClient implements NpiRegistryClient {
+
+	private static final Pattern AFTER_MARK = Pattern.compile("-[a-z]|(?<=\\b[A-Z])'[a-z]");
+	private static final Pattern SHORT_WORDS = Pattern.compile("\\b(Ne|Nw|Se|Sw|Po)\\b");
 
 	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
 	private final ObjectMapper json;
@@ -137,7 +143,7 @@ public class CmsNpiRegistryClient implements NpiRegistryClient {
 				specialty = text(t.path("desc"));
 			}
 			if (text(t.path("desc")) != null) {
-				specialties.add(new NpiSpecialty(text(t.path("desc")), primary, text(t.path("license")), text(t.path("state"))));
+				specialties.add(new NpiSpecialty(text(t.path("desc")), primary, text(t.path("license")), text(t.path("state")), text(t.path("code"))));
 			}
 		}
 		specialties.sort((x, y) -> Boolean.compare(y.primary(), x.primary()));
@@ -171,14 +177,37 @@ public class CmsNpiRegistryClient implements NpiRegistryClient {
 		String contactCred = org ? text(b.path("authorized_official_credential")) : null;
 		return new NpiResult(r.path("number").asText(), title(name), credential, specialty,
 				org ? null : title(text(b.path("organization_name"))), text(loc.path("telephone_number")),
-				text(loc.path("fax_number")), title(text(loc.path("address_1"))), title(text(loc.path("city"))),
+				text(loc.path("fax_number")), street(text(loc.path("address_1"))), title(text(loc.path("city"))),
 				text(loc.path("state")), zip(text(loc.path("postal_code"))), org ? "Organization" : "Individual", false,
-				title(text(loc.path("address_2"))), specialties, mailing,
+				street(text(loc.path("address_2"))), specialties, mailing,
 				contact == null || contact.isBlank() ? null : contactCred == null ? contact : contact + ", " + contactCred,
 				org ? title(text(b.path("authorized_official_title_or_position"))) : null,
 				org ? phone(text(b.path("authorized_official_telephone_number"))) : null, otherNames,
 				text(b.path("enumeration_date")), text(b.path("last_updated")),
-				"A".equals(b.path("status").asText("A")) ? "Active" : "Inactive");
+				"A".equals(b.path("status").asText("A")) ? "Active" : "Inactive",
+				org ? company(b, mail == null ? loc : mail, specialties) : null,
+				org ? null : new NpiPerson(name(b.path("first_name")), name(b.path("middle_name")), name(b.path("last_name"))));
+	}
+
+	/** "SMITH-JONES" becomes "Smith-Jones", and "O'NEIL" becomes "O'Neil". */
+	private static String name(JsonNode n) {
+		String s = title(text(n));
+		return s == null ? null : AFTER_MARK.matcher(s).replaceAll(m -> m.group().toUpperCase());
+	}
+
+	private static NpiCompany company(JsonNode basic, JsonNode address, List<NpiSpecialty> specialties) {
+		String code = specialties.isEmpty() ? null : specialties.get(0).code();
+		String name = text(basic.path("organization_name"));
+		if (!"US".equals(address.path("country_code").asText("US"))) {
+			return new NpiCompany(name, code, null, null, null, null, null, null);
+		}
+		return new NpiCompany(name, code, street(text(address.path("address_1"))), street(text(address.path("address_2"))),
+				title(text(address.path("city"))), text(address.path("state")), zip(text(address.path("postal_code"))), phone(text(address.path("telephone_number"))));
+	}
+
+	/** "200 1ST ST SW" becomes "200 1st St SW", and "PO BOX 5" becomes "PO Box 5". */
+	private static String street(String s) {
+		return s == null ? null : SHORT_WORDS.matcher(title(s)).replaceAll(m -> m.group().toUpperCase());
 	}
 
 	private static String zip(String z) {

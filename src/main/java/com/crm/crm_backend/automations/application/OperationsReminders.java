@@ -7,9 +7,13 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -22,13 +26,18 @@ import com.crm.crm_backend.jobs.application.JobRun;
 import com.crm.crm_backend.jobs.application.ScheduledJob;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.ComplianceItem;
 import com.crm.crm_backend.operations.application.ComplianceService;
+import com.crm.crm_backend.operations.application.ComplianceService.PayerIssue;
+import com.crm.crm_backend.operations.application.ComplianceService.PayerProblem;
+import com.crm.crm_backend.operations.application.OfficialChecks;
 import com.crm.crm_backend.operations.application.OpsSupport;
+import com.crm.crm_backend.operations.domain.EmploymentStatus;
 import com.crm.crm_backend.operations.domain.InventoryItem;
 import com.crm.crm_backend.operations.domain.StaffMember;
 import com.crm.crm_backend.operations.domain.Vendor;
 import com.crm.crm_backend.operations.domain.VendorBaaStatus;
 import com.crm.crm_backend.operations.infrastructure.InventoryItemRepository;
 import com.crm.crm_backend.operations.infrastructure.InventoryRequestRepository;
+import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
 import com.crm.crm_backend.operations.infrastructure.VendorRepository;
 
 /** Morning reminders of the Operations module: credentials, vendors and supplies. */
@@ -50,15 +59,19 @@ public class OperationsReminders {
 	private final VendorRepository vendors;
 	private final InventoryItemRepository supplies;
 	private final InventoryRequestRepository requests;
+	private final OfficialChecks checks;
+	private final StaffMemberRepository staff;
 
 	public OperationsReminders(AutomationStore store, AutomationMessages messages, ComplianceService compliance, VendorRepository vendors,
-			InventoryItemRepository supplies, InventoryRequestRepository requests) {
+			InventoryItemRepository supplies, InventoryRequestRepository requests, OfficialChecks checks, StaffMemberRepository staff) {
 		this.store = store;
 		this.messages = messages;
 		this.compliance = compliance;
 		this.vendors = vendors;
 		this.supplies = supplies;
 		this.requests = requests;
+		this.checks = checks;
+		this.staff = staff;
 	}
 
 	/* ── Licenses and credentials ───────────────────────────────────── */
@@ -124,9 +137,122 @@ public class OperationsReminders {
 				? "Your " + what + " expired on " + date + ". Please talk to your manager today, and upload the new one in Utessa once it is renewed."
 				: "Your " + what + " expires on " + date + ". Please renew it and upload the new one in Utessa."
 						+ "\n\nIf you already renewed it, ask your manager to update the date and these reminders will stop.";
+		if (ComplianceService.CAQH_ATTESTATION.equals(item.label())) {
+			text = "Your CAQH attestation " + (past ? "was due on " : "is due on ") + date
+					+ ". Please sign in to CAQH, check your details and attest. Then add the date in My profile, under Licenses and credentials, and these reminders will stop.";
+			title = past ? "Your CAQH attestation is late" : item.days() == 0 ? "Your CAQH attestation is due today" : "Your CAQH attestation is due in " + left(item.days());
+		}
 		messages.alert(org, Automation.CREDENTIALS, to.userId(), title, text, "/app/profile", past || item.days() <= 7, false);
 		messages.email(org, Automation.CREDENTIALS, to, title, "Hi " + to.firstName() + ",\n\n" + text + SIGNATURE, "Open my profile", "/app/profile");
 		JobRun.ok(1);
+	}
+
+	/* ── Payer applications ─────────────────────────────────────────── */
+
+	@ScheduledJob(key = "payer-follow-ups", name = "Payer applications that need action", group = "Operations", every = "600000",
+			about = "At 7:00 in each practice's time: denied, information requested, late follow-ups and slow applications.")
+	public void payers() {
+		payers(Instant.now());
+	}
+
+	void payers(Instant now) {
+		store.daily(Automation.PAYER_FOLLOW_UPS, 7, false, now, this::payers);
+	}
+
+	private void payers(Practice practice, LocalDate today) {
+		UUID org = practice.id();
+		Map<UUID, Person> canOpen = store.people(org, Automation.PAYER_FOLLOW_UPS).stream().collect(Collectors.toMap(Person::userId, p -> p));
+		// Null: nobody is assigned, or that person left or can no longer open the page
+		Map<UUID, Map<PayerProblem, List<String>>> byPerson = new HashMap<>();
+		Set<String> stillTrue = new HashSet<>();
+		for (PayerIssue i : compliance.payerIssues(org, today)) {
+			UUID owner = canOpen.containsKey(i.ownerUserId()) ? i.ownerUserId() : null;
+			String mark = "payer:" + i.enrollmentId() + ":" + i.problem() + ":" + i.since() + ":" + owner;
+			stillTrue.add(mark);
+			if (store.firstIn(org, mark, 7)) {
+				byPerson.computeIfAbsent(owner, k -> new EnumMap<>(PayerProblem.class)).computeIfAbsent(i.problem(), k -> new ArrayList<>()).add(line(i, today));
+			}
+		}
+		store.forget(org, "payer:", stillTrue);
+		Map<Person, Map<PayerProblem, List<String>>> emails = new LinkedHashMap<>();
+		byPerson.forEach((owner, problems) -> {
+			for (Person to : owner == null ? store.recipients(org, Automation.PAYER_FOLLOW_UPS) : List.of(canOpen.get(owner))) {
+				Map<PayerProblem, List<String>> all = emails.computeIfAbsent(to, k -> new EnumMap<>(PayerProblem.class));
+				problems.forEach((problem, lines) -> all.computeIfAbsent(problem, k -> new ArrayList<>()).addAll(lines));
+			}
+		});
+		emails.forEach((to, problems) -> {
+			int count = problems.values().stream().mapToInt(List::size).sum();
+			String subject = count == 1 ? "1 payer application needs action at " + practice.name() : count + " payer applications need action at " + practice.name();
+			String body = section("Denied", problems.getOrDefault(PayerProblem.DENIED, List.of()))
+					+ section("Payer asked for information", problems.getOrDefault(PayerProblem.INFO_REQUESTED, List.of()))
+					+ section("Follow-up is late", problems.getOrDefault(PayerProblem.FOLLOW_UP_LATE, List.of()))
+					+ section("Waiting longer than usual", problems.getOrDefault(PayerProblem.SLOW, List.of()))
+					+ "Update the status or the next follow-up day in Utessa. You hear again in a week if nothing changes.";
+			messages.email(org, Automation.PAYER_FOLLOW_UPS, to, subject, "Hi " + to.firstName() + ",\n\n" + body + SIGNATURE, "Open credentialing", "/app/providers/payers");
+			JobRun.ok(1);
+		});
+	}
+
+	private static String line(PayerIssue i, LocalDate today) {
+		String start = "• " + OpsSupport.displayName(i.provider()) + ", " + i.payer();
+		return switch (i.problem()) {
+			case DENIED -> start;
+			case INFO_REQUESTED -> start + (i.since() == null ? "" : ", follow-up day " + DATE.format(i.since()));
+			case FOLLOW_UP_LATE -> start + ", was due " + DATE.format(i.since());
+			case SLOW -> start + ", sent " + DATE.format(i.since()) + " (" + left(ChronoUnit.DAYS.between(i.since(), today)) + ", usually " + left(i.usualDays()) + ")";
+		};
+	}
+
+	/* ── Exclusion and NPI checks ───────────────────────────────────── */
+
+	@ScheduledJob(key = "official-check-alerts", name = "Exclusion and NPI checks to review", group = "Operations", every = "600000",
+			about = "At 7:00 in each practice's time: lists possible exclusion matches and NPI problems that nobody reviewed.")
+	public void officialChecks() {
+		officialChecks(Instant.now());
+	}
+
+	void officialChecks(Instant now) {
+		store.daily(Automation.OFFICIAL_CHECKS, 7, false, now, this::officialChecks);
+	}
+
+	private void officialChecks(Practice practice, LocalDate today) {
+		UUID org = practice.id();
+		Map<UUID, List<OfficialChecks.Finding>> all = checks.problems(org);
+		Set<String> stillTrue = new HashSet<>();
+		List<String> providers = new ArrayList<>();
+		List<String> others = new ArrayList<>();
+		for (StaffMember m : staff.findByOrganizationIdOrderByLastNameAscFirstNameAsc(org)) {
+			if (m.getStatus() == EmploymentStatus.INACTIVE) {
+				continue;
+			}
+			for (OfficialChecks.Finding f : all.getOrDefault(m.getId(), List.of())) {
+				if (!"OPEN".equals(f.status())) {
+					continue;
+				}
+				String mark = "check:" + f.id();
+				stillTrue.add(mark);
+				if (store.firstIn(org, mark, 7)) {
+					(m.isProvider() ? providers : others).add("• " + OpsSupport.displayName(m) + ": " + f.title());
+				}
+			}
+		}
+		store.forget(org, "check:", stillTrue);
+		for (Person to : store.recipients(org, Automation.OFFICIAL_CHECKS)) {
+			List<String> lines = new ArrayList<>(providers);
+			// Staff records are private: only people who may open them hear about them
+			if (store.permissions(org, to.userId()).contains(OpsSupport.STAFF)) {
+				lines.addAll(others);
+			}
+			if (lines.isEmpty()) {
+				continue;
+			}
+			String subject = lines.size() == 1 ? "1 check to review at " + practice.name() : lines.size() + " checks to review at " + practice.name();
+			messages.email(org, Automation.OFFICIAL_CHECKS, to, subject, "Hi " + to.firstName() + ",\n\n" + String.join("\n", lines)
+					+ "\n\nA possible match can be someone else with the same name. Please open it, compare the details and record your answer. You hear again in a week if nobody does."
+					+ SIGNATURE, "Open official checks", "/app/providers/checks");
+			JobRun.ok(1);
+		}
 	}
 
 	/* ── Vendors ────────────────────────────────────────────────────── */

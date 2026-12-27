@@ -45,10 +45,12 @@ public class MyProfileService {
 	private final DocumentService documents;
 	private final AssetRepository assets;
 	private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+	private final OfficialChecks checks;
 
 	public MyProfileService(StaffMemberRepository staff, PayerEnrollmentRepository enrollments, PayerRepository payers,
 			PrivilegeRepository privileges, FacilityRepository facilities, DocumentService documents, AssetRepository assets,
-			org.springframework.jdbc.core.JdbcTemplate jdbc) {
+			org.springframework.jdbc.core.JdbcTemplate jdbc, OfficialChecks checks) {
+		this.checks = checks;
 		this.assets = assets;
 		this.jdbc = jdbc;
 		this.staff = staff;
@@ -64,8 +66,10 @@ public class MyProfileService {
 			String jobTitle, String department, String designation, String category, String status, String email,
 			String mobilePhone, String workPhone, String location, LocalDate startDate, String specialty,
 			String subspecialty, String boardStatus, String boardName, LocalDate boardExpiresOn, String npi,
-			String deaNumber, LocalDate deaExpiresOn, String taxonomyCode, String caqhId, String licenseType,
+			String deaNumber, LocalDate deaExpiresOn, String taxonomyCode, String caqhId, LocalDate caqhAttestedOn, LocalDate caqhDueOn, int caqhCycleDays, String licenseType,
 			String licenseNumber, LocalDate licenseExpiresOn, List<Map<String, Object>> credentials, Instant updatedAt,
+			/** Document types this person should have on file. */
+			List<String> requiredDocuments,
 			// Personal details the person can change themself
 			String homePhone, String personalEmail, String street, String apt, String city, String state, String zip,
 			String emergencyName, String emergencyRelationship, String emergencyPhone, String languages,
@@ -85,7 +89,7 @@ public class MyProfileService {
 			String room, String status, LocalDate warrantyEnds) {
 	}
 
-	public record OwnEnrollment(UUID id, String payerName, String status, String products, LocalDate effectiveOn,
+	public record OwnEnrollment(UUID id, String payerName, String status, String products, String state, LocalDate effectiveOn,
 			LocalDate recredDue) {
 	}
 
@@ -111,7 +115,7 @@ public class MyProfileService {
 			Map<UUID, String> payerName = payers.findByOrganizationIdOrderBySortOrderAscNameAsc(org).stream()
 					.collect(Collectors.toMap(Payer::getId, Payer::getName));
 			en = enrollments.findByOrganizationIdAndStaffId(org, s.getId()).stream()
-					.map(e -> new OwnEnrollment(e.getId(), payerName.get(e.getPayerId()), e.getStatus(), e.getProducts(),
+					.map(e -> new OwnEnrollment(e.getId(), payerName.get(e.getPayerId()), e.getStatus(), e.getProducts(), e.getState(),
 							e.getEffectiveOn(), e.getRecredDue()))
 					.sorted(Comparator.comparing(e -> e.payerName() == null ? "" : e.payerName()))
 					.toList();
@@ -177,6 +181,14 @@ public class MyProfileService {
 		return profile(p);
 	}
 
+	/** The provider confirms that they attested in CAQH. */
+	@Transactional
+	public MyProfile attestCaqh(UserPrincipal p, OfficialChecks.CaqhRequest r) {
+		StaffMember s = ownRecord(p);
+		checks.attest(s, r, OpsSupport.displayName(s));
+		return profile(p);
+	}
+
 	private static boolean set(List<String> changed, String label, String before, String after,
 			java.util.function.Consumer<String> setter) {
 		if (java.util.Objects.equals(before == null || before.isBlank() ? null : before.trim(), after)) {
@@ -221,8 +233,8 @@ public class MyProfileService {
 				m.getStatus() == null ? null : m.getStatus().name(), m.getEmail(), m.getMobilePhone(), m.getWorkPhone(),
 				m.getLocation(), m.getStartDate(), m.getSpecialty(), m.getSubspecialty(), m.getBoardStatus(),
 				m.getBoardName(), m.getBoardExpiresOn(), m.getNpi(), m.getDeaNumber(), m.getDeaExpiresOn(),
-				m.getTaxonomyCode(), m.getCaqhId(), m.getLicenseType(), m.getLicenseNumber(), m.getLicenseExpiresOn(),
-				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(), m.getUpdatedAt(),
+				m.getTaxonomyCode(), m.getCaqhId(), m.getCaqhAttestedOn(), OfficialChecks.caqhDue(m), m.getCaqhCycleDays(), m.getLicenseType(), m.getLicenseNumber(), m.getLicenseExpiresOn(),
+				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(), m.getUpdatedAt(), RequiredDocuments.of(m),
 				m.getHomePhone(), m.getPersonalEmail(), m.getStreet(), m.getApt(), m.getCity(), m.getState(), m.getZip(),
 				m.getEmergencyName(), m.getEmergencyRelationship(), m.getEmergencyPhone(), m.getLanguages(),
 				m.getManagerName(), m.getSupervisorName(), m.getEmploymentType(), m.getFte(), m.getHoursPerWeek(), m.getShift(),

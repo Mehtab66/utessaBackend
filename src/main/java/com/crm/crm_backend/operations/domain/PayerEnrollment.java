@@ -32,9 +32,17 @@ public class PayerEnrollment extends OpsEntity {
 
 	private String products;
 
+	/** Two-letter state, when the payer enrolls by state. */
+	private String state;
+
 	@Column(name = "enrollment_type")
 	private String enrollmentType;
 
+	/** The practice group it is for. */
+	@Column(name = "group_id")
+	private UUID groupId;
+
+	/** Name of that group, or what was typed here before groups existed. */
 	@Column(name = "group_info")
 	private String groupInfo;
 
@@ -57,6 +65,11 @@ public class PayerEnrollment extends OpsEntity {
 	@Column(name = "follow_up_on")
 	private LocalDate followUpOn;
 
+	/** The team member who works on it and gets its reminders. */
+	@Column(name = "owner_user_id")
+	private UUID ownerUserId;
+
+	/** Name of that member, or what was typed here before people could be chosen. */
 	@Column(name = "owner_name")
 	private String ownerName;
 

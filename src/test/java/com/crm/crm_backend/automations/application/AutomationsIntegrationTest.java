@@ -190,8 +190,30 @@ class AutomationsIntegrationTest extends BillingIntegrationTestBase {
 		m.setLicenseExpiresOn(license);
 		m.setNpi("1");
 		m.setCaqhId("1");
+		m.setCaqhAttestedOn(WED.minusDays(10));
 		m.setUserId(login);
 		return save(staff, m);
+	}
+
+	@Test
+	void caqhRemindsFrom30DaysAndChecksAreListedOnceAWeek() {
+		UUID doctor = member("PROVIDER");
+		StaffMember m = provider("Nair", null, doctor);
+		m.setLicenseNumber(null);
+		m.setCaqhAttestedOn(WED.minusDays(60));
+		m = save(staff, m);
+		operations.credentials(at(WED, 7, 0));
+		assertThat(subjects(doctor)).isEmpty();
+		m.setCaqhAttestedOn(WED.minusDays(106));
+		save(staff, m);
+		operations.credentials(at(WED.plusDays(1), 7, 0));
+		assertThat(subjects(doctor)).containsExactly("Your CAQH attestation is due in 13 days");
+		clear();
+		jdbc.update("INSERT INTO ops_check_findings (id, organization_id, staff_id, source, finding_key, title) VALUES (?, ?, ?, 'OIG', 'k', 'Possible match on the OIG exclusion list')",
+				UUID.randomUUID(), org, m.getId());
+		operations.officialChecks(at(WED, 7, 0));
+		operations.officialChecks(at(WED.plusDays(1), 7, 0));
+		assertThat(subjects(ownerId)).hasSize(1).first().asString().startsWith("1 check to review at ");
 	}
 
 	@Test
@@ -264,6 +286,64 @@ class AutomationsIntegrationTest extends BillingIntegrationTestBase {
 		entitlements.evict(org);
 		operations.credentials(at(WED, 8, 0));
 		assertThat(emails()).as("trial over").isEmpty();
+	}
+
+	/* ── Payer applications ─────────────────────────────────────────── */
+
+	private UUID enrollment(StaffMember m, String payer, Integer usualDays, String status, LocalDate sent, LocalDate followUp, UUID assigned) {
+		UUID payerId = UUID.randomUUID();
+		jdbc.update("INSERT INTO ops_payers (id, organization_id, name, short_name, typical_days) VALUES (?, ?, ?, ?, ?)", payerId, org, payer, payer, usualDays);
+		UUID id = UUID.randomUUID();
+		jdbc.update("INSERT INTO ops_payer_enrollments (id, organization_id, staff_id, payer_id, status, submitted_on, follow_up_on, owner_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				id, org, m.getId(), payerId, status, sent, followUp, assigned);
+		return id;
+	}
+
+	private String payerBody(UUID user) {
+		return jdbc.queryForObject("SELECT body FROM automation_emails WHERE organization_id = ? AND user_id = ? AND automation_key = 'payer-follow-ups'", String.class, org, user);
+	}
+
+	@Test
+	void payerProblemsGoToTheAssignedPersonAndTheRestToManagers() {
+		UUID hr = member("HR");
+		UUID front = member("FRONT");
+		StaffMember khan = provider("Khan", WED.plusDays(300), null);
+		UUID late = enrollment(khan, "Aetna", 75, "In process", WED.minusDays(20), WED.minusDays(1), hr);
+		enrollment(khan, "Cigna", 60, "Denied", null, null, null);
+		enrollment(khan, "UHC", 90, "Application submitted", WED.minusDays(100), null, front);
+		enrollment(khan, "BCBS", 90, "Application submitted", WED.minusDays(90), null, null);
+		enrollment(khan, "Humana", 60, "In process", WED.minusDays(200), WED.plusDays(3), null);
+		enrollment(khan, "Molina", 60, "Approved", WED.minusDays(200), WED.minusDays(3), null);
+		StaffMember gone = provider("Gone", null, null);
+		gone.setStatus(EmploymentStatus.INACTIVE);
+		save(staff, gone);
+		enrollment(gone, "Tricare", 45, "Denied", null, null, null);
+
+		operations.payers(at(WED, 6, 59));
+		assertThat(emails()).as("before 7:00").isEmpty();
+		operations.payers(at(WED, 7, 0));
+		assertThat(subjects(front)).as("can't open credentialing any more").isEmpty();
+		assertThat(subjects(hr)).containsExactly("3 payer applications need action at " + jdbc.queryForObject("SELECT name FROM organizations WHERE id = ?", String.class, org));
+		assertThat(payerBody(hr)).contains("Follow-up is late:\n• Dr. Khan, Aetna, was due ").contains("Denied:\n• Dr. Khan, Cigna\n");
+		assertThat(payerBody(ownerId)).contains("Cigna").contains("UHC, sent ").contains("(100 days, usually 90 days)")
+				.doesNotContain("Aetna").doesNotContain("BCBS").doesNotContain("Humana").doesNotContain("Molina").doesNotContain("Gone");
+		clear();
+
+		// Quiet the next day, then again after a week
+		operations.payers(at(WED.plusDays(1), 7, 0));
+		assertThat(emails()).as("BCBS is now one day over its 90 days").hasSize(2).allSatisfy(e -> assertThat((String) e.get("body")).contains("BCBS").doesNotContain("Cigna"));
+		clear();
+		jdbc.update("UPDATE automation_marks SET created_at = created_at - INTERVAL '7 days' WHERE organization_id = ?", org);
+		operations.payers(at(WED.plusDays(2), 7, 0));
+		assertThat(payerBody(hr)).contains("Aetna").contains("Cigna");
+		clear();
+
+		// A new follow-up day makes it quiet, and passing that day is news again
+		jdbc.update("UPDATE ops_payer_enrollments SET follow_up_on = ? WHERE id = ?", WED.plusDays(3), late);
+		operations.payers(at(WED.plusDays(3), 7, 0));
+		assertThat(emails()).isEmpty();
+		operations.payers(at(WED.plusDays(4), 7, 0));
+		assertThat(payerBody(hr)).contains("Aetna");
 	}
 
 	/* ── B and C ────────────────────────────────────────────────────── */
@@ -597,8 +677,8 @@ class AutomationsIntegrationTest extends BillingIntegrationTestBase {
 		UUID hr = member("HR");
 		mvc.perform(get("/api/v1/automations").cookie(front)).andExpect(status().isForbidden());
 		mvc.perform(put("/api/v1/automations/vendors").cookie(front).contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}")).andExpect(status().isForbidden());
-		mvc.perform(get("/api/v1/automations").cookie(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.automations.length()").value(10))
-				.andExpect(jsonPath("$.timeZoneChosen").value(false)).andExpect(jsonPath("$.automations[7].enabled").value(false));
+		mvc.perform(get("/api/v1/automations").cookie(owner)).andExpect(status().isOk()).andExpect(jsonPath("$.automations.length()").value(13))
+				.andExpect(jsonPath("$.timeZoneChosen").value(false)).andExpect(jsonPath("$.automations[?(@.key == 'visit-reminders')].enabled").value(false));
 		mvc.perform(json(put("/api/v1/automations/visit-reminders"), "{\"enabled\":true}")).andExpect(status().isBadRequest());
 		mvc.perform(json(put("/api/v1/automations/credentials"), "{\"enabled\":true,\"recipients\":[\"" + frontId + "\"]}")).andExpect(status().isBadRequest());
 		mvc.perform(json(put("/api/v1/automations/credentials"), "{\"enabled\":true,\"recipients\":[\"" + hr + "\"]}")).andExpect(status().isOk());
@@ -616,7 +696,7 @@ class AutomationsIntegrationTest extends BillingIntegrationTestBase {
 			mvc.perform(json(put("/api/v1/automations/visit-reminders"), "{\"enabled\":true,\"texts\":{\"text2d\":\"" + bad + "\"}}")).andExpect(status().isBadRequest());
 		}
 		mvc.perform(json(put("/api/v1/automations/visit-reminders"), "{\"enabled\":true,\"texts\":{\"text2d\":\"{practice}: see you {date}, {time}.\"}}")).andExpect(status().isOk())
-				.andExpect(jsonPath("$.automations[7].texts.text2d").value("{practice}: see you {date}, {time}. Reply STOP to opt out."));
+				.andExpect(jsonPath("$.automations[?(@.key == 'visit-reminders')].texts.text2d").value("{practice}: see you {date}, {time}. Reply STOP to opt out."));
 		mvc.perform(json(put("/api/v1/automations/practice"), "{\"timeZone\":\"America/New_York\"}")).andExpect(status().isBadRequest());
 
 		messages.alert(org, Automation.RECALLS, frontId, "A", null, "/app", false, false);

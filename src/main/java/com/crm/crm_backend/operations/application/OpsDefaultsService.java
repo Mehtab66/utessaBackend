@@ -62,7 +62,7 @@ public class OpsDefaultsService {
 			return;
 		}
 		Object[][] rows = {
-				{ "Medicare Part B", "Medicare", "Medicare", "PECOS (CMS-855I / 855R)", 60, 60 },
+				{ "Medicare Part B", "Medicare", "Medicare", "PECOS (CMS-855I)", 60, 60 },
 				{ "State Medicaid", "Medicaid", "Medicaid", "State Medicaid enrollment portal", 45, 36 },
 				{ "Blue Cross Blue Shield", "BCBS", "Commercial", "Availity + CAQH ProView", 90, 36 },
 				{ "Aetna", "Aetna", "Commercial", "Availity + CAQH ProView", 75, 36 },

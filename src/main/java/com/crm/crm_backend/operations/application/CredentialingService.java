@@ -2,6 +2,7 @@ package com.crm.crm_backend.operations.application;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -9,6 +10,9 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.crm.crm_backend.automations.application.Automation;
+import com.crm.crm_backend.automations.application.AutomationStore;
+import com.crm.crm_backend.operations.api.dto.OpsDtos.AssigneeResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.EnrollmentRequest;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.EnrollmentResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.FacilityRequest;
@@ -46,6 +50,8 @@ public class CredentialingService {
 	private final PayerEnrollmentRepository enrollmentRepository;
 	private final FacilityRepository facilityRepository;
 	private final PrivilegeRepository privilegeRepository;
+	private final AutomationStore automations;
+	private final PracticeGroups groups;
 
 	public CredentialingService(
 			OpsSupport ops,
@@ -53,14 +59,18 @@ public class CredentialingService {
 			PayerRepository payerRepository,
 			PayerEnrollmentRepository enrollmentRepository,
 			FacilityRepository facilityRepository,
-			PrivilegeRepository privilegeRepository
+			PrivilegeRepository privilegeRepository,
+			AutomationStore automations,
+			PracticeGroups groups
 	) {
+		this.groups = groups;
 		this.ops = ops;
 		this.defaults = defaults;
 		this.payerRepository = payerRepository;
 		this.enrollmentRepository = enrollmentRepository;
 		this.facilityRepository = facilityRepository;
 		this.privilegeRepository = privilegeRepository;
+		this.automations = automations;
 	}
 
 	/* ── Payers ──────────────────────────────────────────────────────── */
@@ -115,6 +125,7 @@ public class CredentialingService {
 		requireStatus(r.status(), ENROLLMENT_STATUSES);
 		StaffMember m = ops.staff(r.staffId());
 		String actor = ops.actorName(principal);
+		String group = group(null, r);
 		List<Payer> targets = new ArrayList<>();
 		if (Boolean.TRUE.equals(r.allPayers())) {
 			defaults.ensurePayers(ops.orgId());
@@ -124,16 +135,17 @@ public class CredentialingService {
 		}
 		List<EnrollmentResponse> out = new ArrayList<>();
 		for (Payer payer : targets) {
-			if (enrollmentRepository.existsByOrganizationIdAndStaffIdAndPayerId(ops.orgId(), m.getId(), payer.getId())) {
-				if (Boolean.TRUE.equals(r.allPayers())) {
+			if (Boolean.TRUE.equals(r.allPayers())) {
+				if (enrollmentRepository.existsByOrganizationIdAndStaffIdAndPayerId(ops.orgId(), m.getId(), payer.getId())) {
 					continue;
 				}
-				throw ApiException.conflict(OpsSupport.displayName(m) + " already has an enrollment with " + payer.getName() + ".");
+			} else {
+				requireNew(null, m, payer, r, group);
 			}
 			PayerEnrollment e = new PayerEnrollment();
 			e.setStaffId(m.getId());
 			e.setPayerId(payer.getId());
-			apply(e, r, payer);
+			apply(e, r, payer, group);
 			e.getHistory().add(OpsSupport.historyEntry(e.getStatus(), noteOr(r.note(), "Enrollment record opened."), actor));
 			out.add(toEnrollment(enrollmentRepository.save(e)));
 		}
@@ -147,7 +159,10 @@ public class CredentialingService {
 		PayerEnrollment e = enrollmentRepository.findByIdAndOrganizationId(id, ops.orgId())
 				.orElseThrow(() -> ApiException.notFound("Enrollment not found."));
 		String before = e.getStatus();
-		apply(e, r, payerRepository.findByIdAndOrganizationId(e.getPayerId(), ops.orgId()).orElse(null));
+		Payer payer = requirePayer(e.getPayerId());
+		String group = group(e, r);
+		requireNew(e, ops.staff(e.getStaffId()), payer, r, group);
+		apply(e, r, payer, group);
 		boolean changed = !Objects.equals(before, e.getStatus());
 		if (changed || OpsSupport.clean(r.note()) != null) {
 			List<Map<String, Object>> h = OpsSupport.copy(e.getHistory());
@@ -242,11 +257,62 @@ public class CredentialingService {
 
 	/* ── helpers ─────────────────────────────────────────────────────── */
 
-	private void apply(PayerEnrollment e, EnrollmentRequest r, Payer payer) {
+	/** Everyone who can open the credentialing pages. */
+	@Transactional(readOnly = true)
+	public List<AssigneeResponse> people(UserPrincipal principal) {
+		ops.require(principal, OpsSupport.CREDS);
+		return automations.people(ops.orgId(), Automation.PAYER_FOLLOW_UPS).stream().map(p -> new AssigneeResponse(p.userId(), p.name())).toList();
+	}
+
+	/** One provider can have a payer again only for another state, group or plan. */
+	private void requireNew(PayerEnrollment self, StaffMember m, Payer payer, EnrollmentRequest r, String group) {
+		String key = key(r.state(), group, products(r, payer));
+		boolean taken = enrollmentRepository.findByOrganizationIdAndStaffId(ops.orgId(), m.getId()).stream()
+				.anyMatch(o -> o.getPayerId().equals(payer.getId()) && (self == null || !o.getId().equals(self.getId()))
+						&& key(o.getState(), o.getGroupInfo(), o.getProducts()).equals(key));
+		if (taken) {
+			throw ApiException.conflict(OpsSupport.displayName(m) + " already has this enrollment with " + payer.getName()
+					+ ". To add another one, choose a different state, group or plan.");
+		}
+	}
+
+	private static String key(String state, String group, String products) {
+		return java.util.stream.Stream.of(state, group, products).map(v -> v == null ? "" : v.trim().toLowerCase(Locale.ROOT))
+				.collect(java.util.stream.Collectors.joining("\n"));
+	}
+
+	private static String products(EnrollmentRequest r, Payer payer) {
+		return OpsSupport.clean(r.products()) != null ? r.products().trim() : payer != null ? payer.getPayerType() : null;
+	}
+
+	/** A person must be able to open the page. Someone who already has it may keep it, so other changes can still be saved. */
+	private void assign(PayerEnrollment e, EnrollmentRequest r) {
+		if (r.ownerUserId() == null) {
+			e.setOwnerUserId(null);
+			e.setOwnerName(OpsSupport.clean(r.ownerName()));
+			return;
+		}
+		if (r.ownerUserId().equals(e.getOwnerUserId())) {
+			return;
+		}
+		var person = automations.people(ops.orgId(), Automation.PAYER_FOLLOW_UPS).stream().filter(p -> p.userId().equals(r.ownerUserId())).findFirst()
+				.orElseThrow(() -> ApiException.badRequest("Assign it to someone who can open insurance credentialing."));
+		e.setOwnerUserId(person.userId());
+		e.setOwnerName(person.name() == null || person.name().length() <= 150 ? person.name() : person.name().substring(0, 150));
+	}
+
+	/** The group's name. A group that is no longer active stays only where it already was. */
+	private String group(PayerEnrollment e, EnrollmentRequest r) {
+		return r.groupId() == null ? OpsSupport.clean(r.groupInfo()) : groups.groupName(r.groupId(), e == null || !r.groupId().equals(e.getGroupId()));
+	}
+
+	private void apply(PayerEnrollment e, EnrollmentRequest r, Payer payer, String group) {
 		e.setStatus(r.status());
-		e.setProducts(OpsSupport.clean(r.products()) != null ? r.products().trim() : payer != null ? payer.getPayerType() : null);
+		e.setState(OpsSupport.clean(r.state()));
+		e.setProducts(products(r, payer));
 		e.setEnrollmentType(OpsSupport.clean(r.enrollmentType()));
-		e.setGroupInfo(OpsSupport.clean(r.groupInfo()));
+		e.setGroupId(r.groupId());
+		e.setGroupInfo(group);
 		e.setMethod(OpsSupport.clean(r.method()) != null ? r.method().trim() : payer != null ? payer.getMethod() : null);
 		e.setSubmittedOn(r.submittedOn());
 		e.setReference(OpsSupport.clean(r.reference()));
@@ -257,7 +323,7 @@ public class CredentialingService {
 			e.setRecredDue(e.getEffectiveOn().plusMonths(payer.getRecredMonths()));
 		}
 		e.setFollowUpOn(r.followUpOn());
-		e.setOwnerName(OpsSupport.clean(r.ownerName()));
+		assign(e, r);
 		e.setNotes(OpsSupport.clean(r.notes()));
 	}
 
@@ -290,7 +356,8 @@ public class CredentialingService {
 	private EnrollmentResponse toEnrollment(PayerEnrollment e) {
 		return new EnrollmentResponse(e.getId(), e.getStaffId(), e.getPayerId(), e.getStatus(), e.getProducts(), e.getEnrollmentType(),
 				e.getGroupInfo(), e.getMethod(), e.getSubmittedOn(), e.getReference(), e.getProviderPin(), e.getEffectiveOn(),
-				e.getRecredDue(), e.getFollowUpOn(), e.getOwnerName(), e.getNotes(), OpsSupport.copy(e.getHistory()), e.getCreatedAt(), e.getUpdatedAt());
+				e.getRecredDue(), e.getFollowUpOn(), e.getOwnerName(), e.getNotes(), OpsSupport.copy(e.getHistory()), e.getCreatedAt(), e.getUpdatedAt(),
+				e.getOwnerUserId(), e.getState(), e.getGroupId());
 	}
 
 	private FacilityResponse toFacility(Facility f) {

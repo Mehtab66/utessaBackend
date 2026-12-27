@@ -141,7 +141,7 @@ class ScheduledJobsIntegrationTest extends BillingIntegrationTestBase {
 
 	@Test
 	void everyJobIsFoundWithItsTime() {
-		assertThat(registry.all().stream().filter(j -> !j.group().equals("Tests"))).as("38, without the two fax jobs, which are off in tests").hasSize(36)
+		assertThat(registry.all().stream().filter(j -> !j.group().equals("Tests"))).as("43, without the two fax jobs, which are off in tests").hasSize(41)
 				.allSatisfy(j -> assertThat(j.every() == null).isNotEqualTo(j.cron() == null));
 		assertThat(registry.get("fax-send")).isNull(); // turned off in tests
 	}

@@ -42,6 +42,7 @@ public final class PermissionCatalog {
 					new Permission("crmtasks", "Tasks", null))),
 			new Group("ops", "Operations", List.of(
 					new Permission("creds", "Providers and credentialing", null),
+					new Permission("disclosures", "Read providers' disclosure answers", "Private yes and no answers about claims, sanctions and convictions. Every view is recorded. Also needs Providers and credentialing."),
 					new Permission("staff", "Staff and onboarding", null),
 					new Permission("vendors", "Vendors and vendor invoices", null),
 					new Permission("docvault", "Document vault", null),

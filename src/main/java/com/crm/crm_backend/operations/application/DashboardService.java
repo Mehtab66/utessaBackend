@@ -39,6 +39,7 @@ public class DashboardService {
 	private final InventoryRequestRepository inventoryRequests;
 	private final com.crm.crm_backend.projects.infrastructure.PmTaskRepository pmTasks;
 	private final com.crm.crm_backend.projects.application.PmSupport pmSupport;
+	private final BillingCheck billing;
 
 	public DashboardService(
 			PatientRepository leadRepository,
@@ -48,8 +49,10 @@ public class DashboardService {
 			InventoryItemRepository inventoryItems,
 			InventoryRequestRepository inventoryRequests,
 			com.crm.crm_backend.projects.infrastructure.PmTaskRepository pmTasks,
-			com.crm.crm_backend.projects.application.PmSupport pmSupport
+			com.crm.crm_backend.projects.application.PmSupport pmSupport,
+			BillingCheck billing
 	) {
+		this.billing = billing;
 		this.pmTasks = pmTasks;
 		this.pmSupport = pmSupport;
 		this.leadRepository = leadRepository;
@@ -65,7 +68,7 @@ public class DashboardService {
 	 * the module on and the caller's role can open the page it belongs to; the rest stay null.
 	 */
 	@Transactional(readOnly = true)
-	public DashboardSummaryResponse summary(UserPrincipal principal) {
+	public DashboardSummaryResponse summary(UserPrincipal principal, String tz) {
 		RoleGuard.requireOrgAccess(principal, "dash");
 		var orgId = TenantContext.requireOrganizationId();
 		Set<String> enabled = organizationRepository.findById(orgId)
@@ -111,10 +114,18 @@ public class DashboardService {
 					.count();
 		}
 
+		// Null without Patient Access or without recorded approvals: then there is nothing to count
+		BillingCheck.WaitingList waitingVisits = seesProviders ? billing.waiting(orgId, OpsSupport.zone(tz)) : null;
+		Long visitsWaiting = waitingVisits != null && waitingVisits.on() ? (long) waitingVisits.visits() : null;
+
 		List<AttentionItem> attention = new ArrayList<>();
 		if (openFollowUps != null && openFollowUps > 0) {
 			attention.add(new AttentionItem(plural(openFollowUps, "patient lead") + " need follow-up",
 					"Patient leads & calls", "amber", "crm"));
+		}
+		if (visitsWaiting != null && visitsWaiting > 0) {
+			attention.add(new AttentionItem(plural(visitsWaiting, "booked visit") + (visitsWaiting == 1 ? " waits" : " wait") + " for a payer approval",
+					"Insurance credentialing · Start with " + waitingVisits.start(), "amber", "ops"));
 		}
 		if (expiring != null && expiring > 0) {
 			attention.add(new AttentionItem(plural(expiring, "provider license") + " expire within 60 days",
@@ -148,7 +159,7 @@ public class DashboardService {
 		}
 
 		return new DashboardSummaryResponse(leads, openFollowUps, providers, onboarding, expiring, baaGaps,
-				itemCount, lowStock, openRequests, attention.stream().limit(4).toList());
+				itemCount, lowStock, openRequests, visitsWaiting, attention.stream().limit(4).toList());
 	}
 
 	private static String plural(long n, String noun) {

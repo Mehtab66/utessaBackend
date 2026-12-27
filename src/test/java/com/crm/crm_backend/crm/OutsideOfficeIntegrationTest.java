@@ -27,11 +27,11 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -571,6 +571,26 @@ class OutsideOfficeIntegrationTest extends BillingIntegrationTestBase {
 		}
 		assertThat(FileCipher.isEncrypted(stored(id))).isTrue();
 		assertThat(call(owner, get(url(id, "/documents/" + doc + "/file")), null).getContentAsByteArray()).startsWith("%PDF".getBytes());
+	}
+
+	@Test
+	void operationsFilesAreEncryptedAndOldOnesAreCaughtUp() throws Exception {
+		String file = json.readTree(mvc.perform(multipart("/api/v1/operations/files")
+				.file(new MockMultipartFile("file", "a.pdf", "application/pdf", pdfBytes(false))).cookie(owner)
+				.param("space", "TRAINING")).andReturn().getResponse().getContentAsString()).path("id").asText();
+		UUID id = UUID.fromString(file);
+		assertThat(FileCipher.isEncrypted(vault(id))).isTrue();
+		// As if saved before the key existed
+		jdbc.update("UPDATE ops_file_blobs SET data = ? WHERE file_id = ?", pdfBytes(false), id);
+		while (encryption.run() > 0) {
+			// a few at a time
+		}
+		assertThat(FileCipher.isEncrypted(vault(id))).isTrue();
+		assertThat(call(owner, get("/api/v1/operations/files/" + id + "/content"), null).getContentAsByteArray()).startsWith("%PDF".getBytes());
+	}
+
+	private byte[] vault(UUID file) {
+		return jdbc.queryForObject("SELECT data FROM ops_file_blobs WHERE file_id = ?", byte[].class, file);
 	}
 
 	private byte[] stored(UUID referral) {

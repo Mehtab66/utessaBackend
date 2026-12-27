@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentRequest;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentResponse;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentStatusRequest;
+import com.crm.crm_backend.crm.api.dto.AppointmentDtos.BillingCheckRequest;
 import com.crm.crm_backend.crm.domain.ActivityType;
 import com.crm.crm_backend.crm.domain.Appointment;
 import com.crm.crm_backend.crm.domain.AppointmentStatus;
@@ -23,9 +24,14 @@ import com.crm.crm_backend.crm.domain.OpportunityStage;
 import com.crm.crm_backend.crm.domain.Patient;
 import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.crm.domain.Recall;
+import com.crm.crm_backend.crm.domain.Referral;
 import com.crm.crm_backend.crm.infrastructure.AppointmentRepository;
 import com.crm.crm_backend.crm.infrastructure.RecallRepository;
+import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
+import com.crm.crm_backend.operations.application.BillingCheck;
+import com.crm.crm_backend.operations.application.OpsSupport;
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 /**
@@ -46,6 +52,8 @@ public class AppointmentService {
 	private final TaskService taskService;
 	private final IntegrationService integrationService;
 	private final CrmSupport support;
+	private final ReferralRepository referrals;
+	private final BillingCheck billing;
 
 	public AppointmentService(
 			AppointmentRepository repository,
@@ -55,8 +63,12 @@ public class AppointmentService {
 			ReferralService referralService,
 			TaskService taskService,
 			IntegrationService integrationService,
-			CrmSupport support
+			CrmSupport support,
+			ReferralRepository referrals,
+			BillingCheck billing
 	) {
+		this.referrals = referrals;
+		this.billing = billing;
 		this.repository = repository;
 		this.recallRepository = recallRepository;
 		this.patientService = patientService;
@@ -117,6 +129,7 @@ public class AppointmentService {
 		support.log(principal, ActivityType.MEETING, patient.getId(), saved.getOpportunityId(), saved.getReferralId(),
 				"Appointment booked: " + saved.getTitle(),
 				describe(saved));
+		logNotInNetwork(principal, saved, patient);
 		afterBooked(principal, saved, patient);
 		return CrmMapper.appointment(saved, patient);
 	}
@@ -128,6 +141,7 @@ public class AppointmentService {
 		Patient patient = support.requirePatient(request.patientId());
 		Instant previousStart = a.getStartsAt();
 		AppointmentStatus previousStatus = a.getStatus();
+		String previousProvider = a.getProviderName();
 		apply(a, request, patient);
 		checkPatientDuplicate(a, patient);
 		checkConflict(a);
@@ -140,6 +154,9 @@ public class AppointmentService {
 					"Appointment rescheduled: " + saved.getTitle(),
 					"From " + format(previousStart) + " to " + format(saved.getStartsAt()));
 			referralService.visitChanged(principal, saved);
+		}
+		if (!java.util.Objects.equals(previousProvider, saved.getProviderName())) {
+			logNotInNetwork(principal, saved, patient);
 		}
 		if (previousStatus != saved.getStatus()) {
 			afterStatusChange(principal, saved, patient, previousStatus);
@@ -169,6 +186,65 @@ public class AppointmentService {
 	public void delete(UserPrincipal principal, UUID id) {
 		support.require(principal, "appointments");
 		repository.delete(require(id));
+	}
+
+	// ── Can we bill this visit? ─────────────────────────────────────────
+
+	@Transactional(readOnly = true)
+	public List<String> payerNames(UserPrincipal principal) {
+		support.requireAccess(principal);
+		return billing.payerNames(support.orgId());
+	}
+
+	@Transactional(readOnly = true)
+	public BillingCheck.Answer billingCheck(UserPrincipal principal, BillingCheckRequest r) {
+		RoleGuard.requireAny(principal, "appointments", "calls", "recalls", "referrals");
+		Patient patient = r.patientId() == null ? null : support.requirePatient(r.patientId());
+		Referral referral = r.referralId() == null ? null : referrals.findByIdAndOrganizationId(r.referralId(), support.orgId())
+				.filter(x -> patient != null && x.getPatientId().equals(patient.getId())).orElse(null);
+		Appointment saved = r.appointmentId() == null ? null : repository.findByIdAndOrganizationId(r.appointmentId(), support.orgId()).orElse(null);
+		String provider = CrmSupport.clean(r.providerName());
+		UUID providerId = saved != null && provider != null && provider.equalsIgnoreCase(saved.getProviderName()) ? saved.getProviderId() : null;
+		return check(providerId, provider, r.appointmentType(), patient, patient == null ? r.insurancePayer() : null, referral, r.visitOn(), r.location(),
+				RoleGuard.has(principal, OpsSupport.CREDS));
+	}
+
+	/** The same check for the coming visits of a list. */
+	@Transactional(readOnly = true)
+	public BillingCheck.VisitChecks billingChecks(UserPrincipal principal, Instant from, Instant to, String tz) {
+		support.require(principal, "appointments");
+		return billing.visits(support.orgId(), from, to, OpsSupport.zone(tz));
+	}
+
+	private BillingCheck.Answer check(UUID providerId, String provider, String type, Patient patient, String typed, Referral referral, LocalDate day,
+			String location, boolean details) {
+		String insurance = typed;
+		String plan = null;
+		if (patient != null && !"SELF_PAY".equals(patient.getCoverageType())) {
+			insurance = CrmSupport.clean(patient.getInsurancePayer());
+			plan = patient.getInsurancePlan();
+			if (insurance == null && referral != null) {
+				insurance = referral.getInsurancePayer();
+			}
+		}
+		if ("CALLBACK".equals(type) || "MEETING".equals(type)) {
+			insurance = null; // nothing to bill
+		}
+		return billing.check(support.orgId(), new BillingCheck.Ask(providerId, provider, insurance, plan, day, location), details);
+	}
+
+	/** Staff may book anyway. The timeline keeps who did, in the words they saw. */
+	private void logNotInNetwork(UserPrincipal principal, Appointment a, Patient patient) {
+		if (!a.isActive() || a.getProviderName() == null) {
+			return;
+		}
+		Referral referral = a.getReferralId() == null ? null : referrals.findByIdAndOrganizationId(a.getReferralId(), support.orgId()).orElse(null);
+		BillingCheck.Answer answer = check(a.getProviderId(), a.getProviderName(), a.getAppointmentType(), patient, null, referral,
+				LocalDate.ofInstant(a.getStartsAt(), ZoneId.systemDefault()), a.getLocation(), false);
+		if (answer.level() == BillingCheck.Level.RED) {
+			support.log(principal, ActivityType.SYSTEM, patient.getId(), a.getOpportunityId(), a.getReferralId(), "Booked with a provider who is not in network",
+					answer.message());
+		}
 	}
 
 	// ── automation ──────────────────────────────────────────────────────
@@ -250,7 +326,8 @@ public class AppointmentService {
 				support.orgId(), start.minusSeconds(12 * 3600L), end);
 		for (Appointment other : sameWindow) {
 			if (other.getId().equals(a.getId()) || !other.isActive() || other.getProviderName() == null
-					|| !other.getProviderName().equalsIgnoreCase(a.getProviderName())) {
+					|| !(other.getProviderName().equalsIgnoreCase(a.getProviderName())
+							|| a.getProviderId() != null && a.getProviderId().equals(other.getProviderId()))) {
 				continue;
 			}
 			Instant otherEnd = other.getStartsAt().plusSeconds(other.getDurationMinutes() * 60L);
@@ -273,7 +350,12 @@ public class AppointmentService {
 		a.setStatus(r.status() == null ? AppointmentStatus.SCHEDULED : r.status());
 		a.setStartsAt(r.startsAt());
 		a.setDurationMinutes(r.durationMinutes() == null ? 30 : r.durationMinutes());
-		a.setProviderName(CrmSupport.clean(r.providerName()));
+		String provider = CrmSupport.clean(r.providerName());
+		// The same name keeps its provider, also after that provider was renamed
+		if (a.getProviderId() == null || provider == null || !provider.equalsIgnoreCase(a.getProviderName())) {
+			a.setProviderId(billing.providerId(support.orgId(), provider));
+		}
+		a.setProviderName(provider);
 		a.setLocation(CrmSupport.clean(r.location()));
 		if (r.assignedUserId() != null || a.getId() != null) {
 			a.setAssignedUserId(r.assignedUserId());

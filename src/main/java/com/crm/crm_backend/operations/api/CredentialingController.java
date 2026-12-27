@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.crm.crm_backend.operations.api.dto.OpsDtos.AssigneeResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.EnrollmentRequest;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.EnrollmentResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.FacilityRequest;
@@ -26,6 +27,7 @@ import com.crm.crm_backend.operations.api.dto.OpsDtos.PayerResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.PrivilegeRequest;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.PrivilegeResponse;
 import com.crm.crm_backend.operations.api.dto.OpsDtos.ProviderCompliance;
+import com.crm.crm_backend.operations.application.BillingCheck;
 import com.crm.crm_backend.operations.application.ComplianceService;
 import com.crm.crm_backend.operations.application.CredentialingService;
 import com.crm.crm_backend.shared.security.UserPrincipal;
@@ -39,8 +41,10 @@ public class CredentialingController {
 
 	private final CredentialingService service;
 	private final ComplianceService compliance;
+	private final BillingCheck billing;
 
-	public CredentialingController(CredentialingService service, ComplianceService compliance) {
+	public CredentialingController(CredentialingService service, ComplianceService compliance, BillingCheck billing) {
+		this.billing = billing;
 		this.service = service;
 		this.compliance = compliance;
 	}
@@ -48,6 +52,12 @@ public class CredentialingController {
 	@GetMapping("/credentialing/options")
 	public Map<String, List<String>> options() {
 		return Map.of("enrollmentStatuses", CredentialingService.ENROLLMENT_STATUSES, "privilegeStatuses", CredentialingService.PRIVILEGE_STATUSES);
+	}
+
+	/** Who a payer application can be given to: everyone who can open this page. */
+	@GetMapping("/credentialing/people")
+	public List<AssigneeResponse> people(@AuthenticationPrincipal UserPrincipal principal) {
+		return service.people(principal);
 	}
 
 	@GetMapping("/compliance/providers")
@@ -77,9 +87,26 @@ public class CredentialingController {
 		service.deletePayer(principal, id);
 	}
 
+	/** Insurance names on patient records that are not clearly one of our payers, and what people decided. */
+	@GetMapping("/payer-names")
+	public BillingCheck.PayerNames payerNames(@AuthenticationPrincipal UserPrincipal principal) {
+		return billing.names(principal);
+	}
+
+	@PutMapping("/payer-names")
+	public BillingCheck.PayerNames matchName(@AuthenticationPrincipal UserPrincipal principal, @RequestBody BillingCheck.NameDecision body) {
+		return billing.decide(principal, body);
+	}
+
 	@GetMapping("/enrollments")
 	public List<EnrollmentResponse> enrollments(@AuthenticationPrincipal UserPrincipal principal, @RequestParam(required = false) UUID staffId) {
 		return service.enrollments(principal, staffId);
+	}
+
+	/** Booked visits that wait for each open application. {@code on} false: the practice has no Patient Access, or no approvals recorded. */
+	@GetMapping("/enrollments/waiting")
+	public BillingCheck.WaitingList waiting(@AuthenticationPrincipal UserPrincipal principal, @RequestParam(required = false) String tz) {
+		return billing.waiting(principal, tz);
 	}
 
 	@PostMapping("/enrollments")

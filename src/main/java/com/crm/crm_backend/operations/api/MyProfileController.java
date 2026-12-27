@@ -48,6 +48,11 @@ public class MyProfileController {
 		return service.updatePersonal(p, body);
 	}
 
+	@PostMapping("/caqh")
+	public MyProfile attestCaqh(@AuthenticationPrincipal UserPrincipal p, @RequestBody com.crm.crm_backend.operations.application.OfficialChecks.CaqhRequest body) {
+		return service.attestCaqh(p, body);
+	}
+
 	@PostMapping(value = "/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
 	@ResponseStatus(HttpStatus.CREATED)
 	public FileResponse upload(@AuthenticationPrincipal UserPrincipal p,

@@ -48,6 +48,7 @@ import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.crm.infrastructure.ActivityRepository;
 import com.crm.crm_backend.crm.infrastructure.AppointmentRepository;
 import com.crm.crm_backend.crm.infrastructure.PatientRepository;
+import com.crm.crm_backend.operations.application.BillingCheck;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
 import com.crm.crm_backend.operations.domain.StaffMember;
 import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
@@ -80,6 +81,7 @@ public class CallFlowService {
 	private final IntegrationService integrationService;
 	private final CrmSupport support;
 	private final CallLogLinker linker;
+	private final BillingCheck billing;
 
 	public CallFlowService(
 			PatientRepository patientRepository,
@@ -91,7 +93,8 @@ public class CallFlowService {
 			TaskService taskService,
 			IntegrationService integrationService,
 			CrmSupport support,
-			CallLogLinker linker
+			CallLogLinker linker,
+			BillingCheck billing
 	) {
 		this.patientRepository = patientRepository;
 		this.appointmentRepository = appointmentRepository;
@@ -103,6 +106,7 @@ public class CallFlowService {
 		this.integrationService = integrationService;
 		this.support = support;
 		this.linker = linker;
+		this.billing = billing;
 	}
 
 	// ── 1 · Is this an existing patient on another phone? ───────────────
@@ -328,6 +332,7 @@ public class CallFlowService {
 			out.putIfAbsent(name.toLowerCase(), new ProviderOption(name, s.getSpecialty(), s.getLocation()));
 		}
 		appointmentRepository.findByOrganizationIdOrderByStartsAtAsc(support.orgId()).stream()
+				.filter(a -> a.getProviderId() == null) // a provider of ours is in the list already, under the current name
 				.map(Appointment::getProviderName)
 				.filter(Objects::nonNull)
 				.forEach(n -> out.putIfAbsent(n.toLowerCase(), new ProviderOption(n, null, null)));
@@ -342,6 +347,7 @@ public class CallFlowService {
 		LocalDate day = from == null || from.isBefore(LocalDate.now(zone)) ? LocalDate.now(zone) : from;
 		int minutes = Math.max(10, Math.min(duration, 180));
 		String providerKey = provider == null ? null : provider.trim().toLowerCase();
+		UUID providerId = billing.providerId(support.orgId(), provider);
 		List<OpeningDay> result = new ArrayList<>();
 		Instant now = Instant.now();
 		int guard = 0;
@@ -352,7 +358,8 @@ public class CallFlowService {
 						.findByOrganizationIdAndStartsAtBetweenOrderByStartsAtAsc(support.orgId(), dayStart, dayStart.plusSeconds(86400))
 						.stream()
 						.filter(Appointment::isActive)
-						.filter(a -> providerKey == null || (a.getProviderName() != null && a.getProviderName().equalsIgnoreCase(providerKey)))
+						.filter(a -> providerKey == null || (a.getProviderName() != null && a.getProviderName().equalsIgnoreCase(providerKey))
+								|| (providerId != null && providerId.equals(a.getProviderId())))
 						.toList();
 				List<Instant> slots = new ArrayList<>();
 				ZonedDateTime t = day.atTime(DAY_START_END.get(0)).atZone(zone);

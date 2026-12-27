@@ -185,10 +185,26 @@ public final class MktDtos {
 	 * One provider from the NPI Registry. The first fields are what outreach needs; the rest is the full public record
 	 * shown in the detail panel.
 	 */
+	/** What a form about a company needs: the legal name exactly as registered, and the mailing address in parts (US only). */
+	public record NpiCompany(String legalName, String taxonomyCode, String street, String suite, String city, String state, String zip, String phone) {
+	}
+
+	/** The parts of a person's name. Null for a company. */
+	public record NpiPerson(String firstName, String middleName, String lastName) {
+	}
+
 	public record NpiResult(String npi, String name, String credential, String specialty, String organizationName, String phone,
 			String fax, String street, String city, String state, String zip, String type, boolean alreadyAdded,
 			String street2, List<NpiSpecialty> specialties, String mailingAddress, String contactName, String contactTitle,
-			String contactPhone, List<String> otherNames, String enumerationDate, String lastUpdated, String status) {
+			String contactPhone, List<String> otherNames, String enumerationDate, String lastUpdated, String status, NpiCompany company, NpiPerson person) {
+
+		public NpiResult(String npi, String name, String credential, String specialty, String organizationName, String phone,
+				String fax, String street, String city, String state, String zip, String type, boolean alreadyAdded,
+				String street2, List<NpiSpecialty> specialties, String mailingAddress, String contactName, String contactTitle,
+				String contactPhone, List<String> otherNames, String enumerationDate, String lastUpdated, String status) {
+			this(npi, name, credential, specialty, organizationName, phone, fax, street, city, state, zip, type, alreadyAdded,
+					street2, specialties, mailingAddress, contactName, contactTitle, contactPhone, otherNames, enumerationDate, lastUpdated, status, null, null);
+		}
 
 		public NpiResult(String npi, String name, String credential, String specialty, String organizationName, String phone,
 				String fax, String street, String city, String state, String zip, String type, boolean alreadyAdded) {
@@ -199,11 +215,11 @@ public final class MktDtos {
 		public NpiResult withAdded(boolean added) {
 			return new NpiResult(npi, name, credential, specialty, organizationName, phone, fax, street, city, state, zip, type,
 					added, street2, specialties, mailingAddress, contactName, contactTitle, contactPhone, otherNames,
-					enumerationDate, lastUpdated, status);
+					enumerationDate, lastUpdated, status, company, person);
 		}
 	}
 
-	public record NpiSpecialty(String description, boolean primary, String license, String state) {
+	public record NpiSpecialty(String description, boolean primary, String license, String state, String code) {
 	}
 
 	public record Member(UUID userId, String name) {

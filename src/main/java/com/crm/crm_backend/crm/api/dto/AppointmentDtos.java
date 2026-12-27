@@ -63,6 +63,19 @@ public final class AppointmentDtos {
 	) {
 	}
 
+	/** A visit that is being booked. With {@code patientId} the insurance comes from the record, else from the form. */
+	public record BillingCheckRequest(
+			UUID appointmentId,
+			UUID patientId,
+			UUID referralId,
+			@Size(max = 50) String appointmentType,
+			@Size(max = 150) String insurancePayer,
+			@Size(max = 150) String providerName,
+			java.time.LocalDate visitOn,
+			@Size(max = 150) String location
+	) {
+	}
+
 	public record AppointmentStatusRequest(
 			@NotNull(message = "Status is required.") AppointmentStatus status,
 			@Size(max = 255) String reason

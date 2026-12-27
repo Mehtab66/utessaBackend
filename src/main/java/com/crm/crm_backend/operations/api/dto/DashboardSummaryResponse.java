@@ -16,6 +16,7 @@ public record DashboardSummaryResponse(
 		Long inventoryItems,
 		Long inventoryLowStock,
 		Long inventoryOpenRequests,
+		Long visitsWaitingApproval,
 		List<AttentionItem> attention
 ) {
 	public record AttentionItem(String title, String meta, String tone, String module) {

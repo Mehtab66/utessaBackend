@@ -231,6 +231,26 @@ public class DocumentService {
 		return read(f);
 	}
 
+	/** Keeps a document that Utessa made on a person's record; the caller has already checked access to that record. */
+	FileResponse storeGenerated(UserPrincipal principal, UUID staffId, String name, String contentType, byte[] data, String category, String docType, String linkRef, String notes) {
+		OpsFile f = new OpsFile();
+		place(f, "VAULT", null, null, staffId);
+		f.setName(name.replaceAll("[\\\\/]", "_"));
+		f.setContentType(contentType);
+		f.setSizeBytes((long) data.length);
+		f.setCategory(category);
+		f.setDocType(docType);
+		f.setLinkRef(linkRef);
+		f.setNotes(notes);
+		f.setUploadedBy(ops.actorName(principal));
+		f = fileRepository.save(f);
+		OpsFileBlob blob = new OpsFileBlob();
+		blob.setFileId(f.getId());
+		blob.setData(data);
+		blobRepository.save(blob);
+		return toFile(f);
+	}
+
 	private FileResponse store(UserPrincipal principal, String space, MultipartFile file, UUID folderId, UUID vendorId,
 			UUID staffId, String category, String docType, LocalDate expiresOn, String notes, String linkRef) {
 		if (file == null || file.isEmpty()) {

@@ -205,7 +205,7 @@ class JoinedJobsIntegrationTest extends BillingIntegrationTestBase {
 				.andExpect(jsonPath("$.automations[?(@.key == 'credential-tasks')]").isEmpty())
 				.andExpect(jsonPath("$.automations[?(@.key == 'expired-on-schedule')].module").value("Operations and Time Clock"));
 		modules("ops", "tc", "pm", "crm", "mkt");
-		mvc.perform(get("/api/v1/automations").cookie(owner)).andExpect(jsonPath("$.automations.length()").value(10))
+		mvc.perform(get("/api/v1/automations").cookie(owner)).andExpect(jsonPath("$.automations.length()").value(13))
 				.andExpect(jsonPath("$.automations[?(@.key == 'credential-tasks')].hears[0]").value("OWNER Tester"));
 	}
 
@@ -331,5 +331,107 @@ class JoinedJobsIntegrationTest extends BillingIntegrationTestBase {
 		modules("tc", "crm");
 		jobs.visitsDuringTimeOff(at(WED, 10, 0));
 		assertThat(subjects(ownerId)).containsExactly("1 visit is booked while Dr. Khan is away");
+	}
+
+	/* ── Booked visits not in network ───────────────────────────────── */
+
+	private UUID aetna() {
+		UUID id = UUID.randomUUID();
+		jdbc.update("INSERT INTO ops_payers (id, organization_id, name, short_name, payer_type, active) VALUES (?, ?, 'Aetna', 'Aetna', 'Commercial', TRUE)", id, org);
+		return id;
+	}
+
+	private void enroll(StaffMember who, UUID payer, String status, UUID assigned) {
+		jdbc.update("DELETE FROM ops_payer_enrollments WHERE organization_id = ? AND staff_id = ?", org, who.getId());
+		jdbc.update("INSERT INTO ops_payer_enrollments (id, organization_id, staff_id, payer_id, status, effective_on, owner_user_id) VALUES (?, ?, ?, ?, ?, DATE '2020-01-01', ?)",
+				UUID.randomUUID(), org, who.getId(), payer, status, assigned);
+	}
+
+	private UUID visit(StaffMember who, String insurance, LocalDate day) {
+		UUID patient = UUID.randomUUID();
+		jdbc.update("INSERT INTO crm_patients (id, organization_id, first_name, last_name, full_name, insurance_payer) VALUES (?, ?, 'Secret', 'Patient', 'Secret Patient', ?)", patient, org, insurance);
+		UUID id = UUID.randomUUID();
+		jdbc.update("INSERT INTO crm_appointments (id, organization_id, patient_id, title, provider_id, starts_at) VALUES (?, ?, ?, 'Visit', ?, ?)",
+				id, org, patient, who.getId(), Timestamp.from(at(day, 10, 0)));
+		return id;
+	}
+
+	private List<String> alerts(UUID user) {
+		return jdbc.queryForList("SELECT title FROM automation_alerts WHERE organization_id = ? AND user_id = ? ORDER BY created_at, id", String.class, org, user);
+	}
+
+	@Test
+	void oneDenialSendsOneMessage() {
+		StaffMember khan = provider("Khan", null, null);
+		UUID payer = aetna();
+		enroll(khan, payer, "In process", null);
+		visit(khan, "Aetna", WED.plusDays(3));
+		visit(khan, "aetna", WED.plusDays(2));
+		visit(khan, "Aetna", WED.minusDays(1)); // over
+		visit(khan, null, WED.plusDays(1));
+		jdbc.update("UPDATE crm_appointments SET status = 'CANCELLED' WHERE id = ?", visit(khan, "Aetna", WED.plusDays(1)));
+		UUID sample = visit(khan, "Aetna", WED.plusDays(1));
+		jdbc.update("INSERT INTO crm_sample_records (organization_id, entity_type, entity_id) VALUES (?, 'APPOINTMENT', ?)", org, sample);
+		jobs.visitsNotInNetwork(at(WED, 9, 0));
+		assertThat(subjects(ownerId)).as("not denied").isEmpty();
+
+		enroll(khan, payer, "Denied", null);
+		jobs.visitsNotInNetwork(at(WED, 9, 10));
+		jobs.visitsNotInNetwork(at(WED, 9, 20));
+		assertThat(subjects(ownerId)).containsExactly("2 booked visits are affected: Dr. Khan is not in network with Aetna");
+		assertThat(alerts(ownerId)).hasSize(1);
+		assertThat(body(ownerId)).contains("the first on").doesNotContain("Secret");
+		assertThat(jdbc.queryForObject("SELECT link FROM automation_alerts WHERE organization_id = ?", String.class, org))
+				.isEqualTo("/app/crm/appointments?billing=RED&from=" + WED.plusDays(2));
+
+		clear();
+		enroll(khan, payer, "Approved", null);
+		jobs.visitsNotInNetwork(at(WED, 10, 0));
+		assertThat(subjects(ownerId)).as("good news needs no message").isEmpty();
+		enroll(khan, payer, "Terminated", null);
+		jobs.visitsNotInNetwork(at(WED, 11, 0));
+		assertThat(subjects(ownerId)).as("ended later is news").hasSize(1);
+	}
+
+	@Test
+	void severalChangesAreOneMessageAndTheAssignedPersonHears() {
+		StaffMember khan = provider("Khan", null, null);
+		StaffMember reed = provider("Reed", null, null);
+		UUID admin = member("ADMIN");
+		UUID front = member("FRONT");
+		UUID payer = aetna();
+		enroll(khan, payer, "Denied", admin);
+		enroll(reed, payer, "Terminated", admin);
+		visit(khan, "Aetna", WED.plusDays(3));
+		visit(reed, "Aetna", WED.plusDays(2));
+		jobs.visitsNotInNetwork(at(WED, 9, 0));
+		assertThat(subjects(admin)).containsExactly("2 booked visits are with a provider who is not in network");
+		assertThat(subjects(ownerId)).isEmpty();
+
+		// Assigned to someone who may not open credentialing: the owner hears
+		clear();
+		jdbc.update("DELETE FROM automation_marks WHERE organization_id = ?", org);
+		jdbc.update("UPDATE ops_payer_enrollments SET owner_user_id = ? WHERE organization_id = ?", front, org);
+		jobs.visitsNotInNetwork(at(WED, 10, 0));
+		assertThat(subjects(front)).isEmpty();
+		assertThat(subjects(ownerId)).hasSize(1);
+	}
+
+	@Test
+	void notInNetworkNeedsBothModulesAndTheSwitch() {
+		StaffMember khan = provider("Khan", null, null);
+		enroll(khan, aetna(), "Denied", null);
+		visit(khan, "Aetna", WED.plusDays(3));
+		modules("ops");
+		jobs.visitsNotInNetwork(at(WED, 9, 0));
+		modules("crm");
+		jobs.visitsNotInNetwork(at(WED, 9, 10));
+		modules("ops", "crm");
+		jdbc.update("INSERT INTO automation_settings (organization_id, automation_key, enabled) VALUES (?, 'visits-not-in-network', FALSE)", org);
+		jobs.visitsNotInNetwork(at(WED, 9, 20));
+		assertThat(subjects(ownerId)).isEmpty();
+		jdbc.update("UPDATE automation_settings SET enabled = TRUE WHERE organization_id = ? AND automation_key = 'visits-not-in-network'", org);
+		jobs.visitsNotInNetwork(at(WED, 9, 30));
+		assertThat(subjects(ownerId)).hasSize(1);
 	}
 }

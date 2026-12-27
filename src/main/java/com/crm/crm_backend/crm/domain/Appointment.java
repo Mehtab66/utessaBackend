@@ -52,6 +52,10 @@ public class Appointment extends CrmAuditedEntity {
 	@Column(name = "provider_name")
 	private String providerName;
 
+	/** The provider this name means, found when the visit is saved. Null: someone else, or two people with one name. */
+	@Column(name = "provider_id")
+	private UUID providerId;
+
 	private String location;
 
 	@Column(name = "assigned_user_id")

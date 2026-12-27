@@ -300,4 +300,150 @@ class OperationsIntegrationTest extends BillingIntegrationTestBase {
 		mvc.perform(get("/api/v1/operations/inventory/items").cookie(owner)).andExpect(status().isPaymentRequired());
 		mvc.perform(get("/api/v1/operations/folders?space=RESOURCES").cookie(owner)).andExpect(status().isPaymentRequired());
 	}
+
+	private org.springframework.test.web.servlet.ResultActions send(Cookie who, org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder r, String body)
+			throws Exception {
+		return mvc.perform(r.cookie(who).contentType(MediaType.APPLICATION_JSON).content(body));
+	}
+
+	private JsonNode compliance(Cookie owner) throws Exception {
+		return body(mvc.perform(get("/api/v1/operations/compliance/providers").cookie(owner)).andExpect(status().isOk()).andReturn()).get(0);
+	}
+
+	private static java.util.List<String> labels(JsonNode provider) {
+		return provider.get("openItems").findValuesAsText("label");
+	}
+
+	/** A provider with nothing open: every date is far away and every required document is on file. */
+	private String completeProvider(UUID org, Cookie owner) throws Exception {
+		String far = LocalDate.now().plusYears(2).toString();
+		JsonNode p = body(send(owner, post("/api/v1/providers"), """
+				{"firstName":"Ada","lastName":"Nguyen","jobTitle":"Cardiologist","category":"Provider","provider":true,"status":"ACTIVE",
+				 "npi":"1234567893","caqhId":"123","licenseNumber":"MD-1","licenseExpiresOn":"%s","credentials":[]}""".formatted(far)).andExpect(status().isCreated()).andReturn());
+		String id = p.get("id").asText();
+		for (JsonNode type : p.get("requiredDocuments")) {
+			mvc.perform(multipart("/api/v1/operations/files").file(new MockMultipartFile("file", "a.pdf", "application/pdf", "%PDF-1.4".getBytes())).cookie(owner)
+					.param("space", "VAULT").param("staffId", id).param("docType", type.asText())).andExpect(status().isCreated());
+		}
+		send(owner, post("/api/v1/operations/checks/people/" + id + "/caqh"), "{\"attestedOn\":\"" + LocalDate.now().minusDays(1) + "\",\"illinois\":false}").andExpect(status().isOk());
+		String mal = null;
+		for (JsonNode t : body(mvc.perform(get("/api/v1/operations/trackers?scope=PROVIDER").cookie(owner)).andReturn())) {
+			mal = "mal".equals(t.get("code").asText()) ? t.get("id").asText() : mal;
+		}
+		send(owner, post("/api/v1/operations/trackers/rows"), "{\"tabId\":\"%s\",\"staffId\":\"%s\",\"vals\":{\"carrier\":\"A\",\"exp\":\"%s\"}}".formatted(mal, id, far))
+				.andExpect(status().isCreated());
+		String entries = "/api/v1/operations/application/" + id + "/entries";
+		send(owner, post(entries), "{\"kind\":\"WORK\",\"vals\":{\"employer\":\"Clinic\",\"title\":\"Cardiologist\",\"from\":\"" + LocalDate.now().minusYears(8) + "\"}}")
+				.andExpect(status().isOk());
+		for (String name : java.util.List.of("Kim Lane", "Sam Ortiz", "Lee Park")) {
+			send(owner, post(entries), "{\"kind\":\"REFERENCE\",\"vals\":{\"name\":\"" + name + "\",\"relationship\":\"Colleague\",\"phone\":\"5550100\"}}")
+					.andExpect(status().isOk());
+		}
+		return id;
+	}
+
+	private String payerId(Cookie owner, String shortName) throws Exception {
+		for (JsonNode p : body(mvc.perform(get("/api/v1/operations/payers").cookie(owner)).andReturn())) {
+			if (shortName.equals(p.get("shortName").asText())) {
+				return p.get("id").asText();
+			}
+		}
+		throw new AssertionError(shortName);
+	}
+
+	@Test
+	void onlyAProviderWithNothingOpenIsFullyCompliant() throws Exception {
+		UUID org = practice(1).getId();
+		Cookie owner = session(org, "OWNER");
+		String id = completeProvider(org, owner);
+		assertThat(compliance(owner).get("status").asText()).as(compliance(owner).toString()).isEqualTo("Fully compliant");
+		assertThat(compliance(owner).get("readiness").asInt()).isEqualTo(100);
+
+		// Payer: in process, denied, ended
+		String aetna = payerId(owner, "Aetna");
+		String e = body(send(owner, post("/api/v1/operations/enrollments"), "{\"staffId\":\"" + id + "\",\"payerId\":\"" + aetna + "\",\"status\":\"In process\"}")
+				.andExpect(status().isCreated()).andReturn()).get(0).get("id").asText();
+		assertThat(compliance(owner).get("status").asText()).isEqualTo("Enrollment in progress");
+		send(owner, put("/api/v1/operations/enrollments/" + e), "{\"staffId\":\"" + id + "\",\"status\":\"Denied\"}").andExpect(status().isOk());
+		assertThat(compliance(owner).get("status").asText()).isEqualTo("Action needed");
+		assertThat(labels(compliance(owner))).containsExactly("Aetna: application denied");
+		send(owner, put("/api/v1/operations/enrollments/" + e), "{\"staffId\":\"" + id + "\",\"status\":\"In process\",\"submittedOn\":\"" + LocalDate.now().minusDays(76) + "\"}")
+				.andExpect(status().isOk());
+		assertThat(labels(compliance(owner))).containsExactly("Aetna: waiting longer than usual");
+		send(owner, put("/api/v1/operations/enrollments/" + e), "{\"staffId\":\"" + id + "\",\"status\":\"Terminated\"}").andExpect(status().isOk());
+		assertThat(compliance(owner).get("status").asText()).isEqualTo("Fully compliant");
+		assertThat(compliance(owner).get("readiness").asInt()).isEqualTo(100);
+
+		// Hospital: a late OPPE review, then denied
+		String facility = body(send(owner, post("/api/v1/operations/facilities"), "{\"name\":\"City\"}").andReturn()).get("id").asText();
+		String base = "{\"staffId\":\"" + id + "\",\"facilityId\":\"" + facility + "\",\"reappointDue\":\"" + LocalDate.now().plusYears(1) + "\",";
+		String priv = body(send(owner, post("/api/v1/operations/privileges"), base + "\"status\":\"Granted\",\"oppeDue\":\"" + LocalDate.now().minusDays(2) + "\"}")
+				.andExpect(status().isCreated()).andReturn()).get("id").asText();
+		assertThat(labels(compliance(owner))).containsExactly("City OPPE review");
+		send(owner, put("/api/v1/operations/privileges/" + priv), base + "\"status\":\"Denied\"}").andExpect(status().isOk());
+		assertThat(labels(compliance(owner))).containsExactly("City: privileges denied");
+		mvc.perform(delete("/api/v1/operations/privileges/" + priv).cookie(owner)).andExpect(status().isNoContent());
+
+		// A required document goes away
+		for (JsonNode f : body(mvc.perform(get("/api/v1/operations/files?space=VAULT&staffId=" + id).cookie(owner)).andReturn())) {
+			if ("Curriculum vitae (CV)".equals(f.get("docType").asText())) {
+				mvc.perform(delete("/api/v1/operations/files/" + f.get("id").asText()).cookie(owner)).andExpect(status().isNoContent());
+			}
+		}
+		assertThat(compliance(owner).get("status").asText()).isEqualTo("Action needed");
+		assertThat(labels(compliance(owner))).containsExactly("Curriculum vitae (CV) not on file");
+		assertThat(compliance(owner).get("readiness").asInt()).isLessThan(100);
+	}
+
+	@Test
+	void theSamePayerCanBeEnrolledForTwoStates() throws Exception {
+		UUID org = practice(1).getId();
+		Cookie owner = session(org, "OWNER");
+		String id = provider(org, owner);
+		String start = "{\"staffId\":\"" + id + "\",\"payerId\":\"" + payerId(owner, "Aetna") + "\",\"status\":\"Denied\",";
+		String tx = body(send(owner, post("/api/v1/operations/enrollments"), start + "\"state\":\"TX\"}").andExpect(status().isCreated()).andReturn()).get(0).get("id").asText();
+		send(owner, post("/api/v1/operations/enrollments"), start + "\"state\":\"TX\"}").andExpect(status().isConflict());
+		send(owner, post("/api/v1/operations/enrollments"), start + "\"state\":\"Texas\"}").andExpect(status().isBadRequest());
+		send(owner, post("/api/v1/operations/enrollments"), start + "\"state\":\"OK\"}").andExpect(status().isCreated());
+		send(owner, post("/api/v1/operations/enrollments"), start + "\"state\":\"OK\",\"groupInfo\":\"North clinic\"}").andExpect(status().isCreated());
+		assertThat(labels(compliance(owner))).contains("Aetna (TX, Commercial): application denied", "Aetna (OK, Commercial): application denied",
+				"Aetna (OK, North clinic, Commercial): application denied");
+		// Changing one into the other is refused; saving it unchanged is fine
+		send(owner, put("/api/v1/operations/enrollments/" + tx), start + "\"state\":\"OK\"}").andExpect(status().isConflict());
+		send(owner, put("/api/v1/operations/enrollments/" + tx), start + "\"state\":\"TX\"}").andExpect(status().isOk());
+	}
+
+	@Test
+	void applicationsAreAssignedOnlyToPeopleWhoCanOpenThem() throws Exception {
+		UUID org = practice(1).getId();
+		Cookie owner = session(org, "OWNER");
+		session(org, "HR");
+		session(org, "FRONT");
+		String id = provider(org, owner);
+		JsonNode people = body(mvc.perform(get("/api/v1/operations/credentialing/people").cookie(owner)).andExpect(status().isOk()).andReturn());
+		assertThat(people.findValuesAsText("name")).contains("OWNER Tester", "HR Tester").doesNotContain("FRONT Tester");
+		String start = "{\"staffId\":\"" + id + "\",\"payerId\":\"" + payerId(owner, "Aetna") + "\",\"status\":\"In process\",\"ownerName\":\"typed\",\"ownerUserId\":\"";
+		send(owner, post("/api/v1/operations/enrollments"), start + UUID.randomUUID() + "\"}").andExpect(status().isBadRequest());
+		send(owner, post("/api/v1/operations/enrollments"), start + people.get(0).get("userId").asText() + "\"}").andExpect(status().isCreated())
+				.andExpect(jsonPath("$[0].ownerName").value(people.get(0).get("name").asText()));
+	}
+
+	@Test
+	void credentialChangesAreRememberedWithoutTheDeaNumber() throws Exception {
+		UUID org = practice(1).getId();
+		Cookie owner = session(org, "OWNER");
+		String id = provider(org, owner);
+		String req = """
+				{"firstName":"Ada","lastName":"Nguyen","jobTitle":"Cardiologist","category":"Provider","provider":true,"status":"ACTIVE","npi":"1234567893",
+				 "licenseNumber":"MD-2","deaNumber":"%s","credentials":[{"group":"State license","type":"Other license","label":"Ohio","number":"%s"}]}""";
+		send(owner, put("/api/v1/providers/" + id), req.formatted("AB1234563", "OH-1")).andExpect(status().isOk());
+		// Looks the same when masked, but it is another number
+		send(owner, put("/api/v1/providers/" + id), req.formatted("AB9994563", "OH-2")).andExpect(status().isOk());
+		send(owner, put("/api/v1/providers/" + id), req.formatted("AB9994563", "OH-2")).andExpect(status().isOk());
+		String all = mvc.perform(get("/api/v1/providers/" + id + "/credential-history").cookie(owner)).andExpect(status().isOk())
+				.andExpect(jsonPath("$", hasSize(5))).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+		assertThat(all).contains("\"oldValue\":\"OH-1\",\"newValue\":\"OH-2\"").contains("\"newValue\":\"MD-2\"").contains("AB•••••63").doesNotContain("4563");
+		mvc.perform(get("/api/v1/providers/" + id + "/credential-history").cookie(session(org, "FRONT"))).andExpect(status().isForbidden());
+		mvc.perform(get("/api/v1/providers/" + id + "/credential-history").cookie(session(practice(1).getId(), "OWNER"))).andExpect(status().isNotFound());
+	}
 }

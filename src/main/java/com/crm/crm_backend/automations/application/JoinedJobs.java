@@ -9,6 +9,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +26,8 @@ import com.crm.crm_backend.automations.application.AutomationStore.Person;
 import com.crm.crm_backend.automations.application.AutomationStore.Practice;
 import com.crm.crm_backend.jobs.application.JobRun;
 import com.crm.crm_backend.jobs.application.ScheduledJob;
+import com.crm.crm_backend.operations.application.BillingCheck;
+import com.crm.crm_backend.operations.application.BillingCheck.NotInNetwork;
 import com.crm.crm_backend.operations.application.ComplianceService;
 import com.crm.crm_backend.operations.application.OpsSupport;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
@@ -49,15 +52,17 @@ public class JoinedJobs {
 	private final StaffMemberRepository staff;
 	private final JdbcTemplate jdbc;
 	private final EntityManager em;
+	private final BillingCheck billing;
 
 	public JoinedJobs(AutomationStore store, AutomationMessages messages, ComplianceService compliance, StaffMemberRepository staff, JdbcTemplate jdbc,
-			EntityManager em) {
+			EntityManager em, BillingCheck billing) {
 		this.store = store;
 		this.messages = messages;
 		this.compliance = compliance;
 		this.staff = staff;
 		this.jdbc = jdbc;
 		this.em = em;
+		this.billing = billing;
 	}
 
 	/* ── Expiring credential becomes a task ─────────────────────────── */
@@ -251,6 +256,52 @@ public class JoinedJobs {
 					+ (oneDay ? "that day" : "those days") + ". Move " + (count == 1 ? "it" : "them") + " or choose another provider.";
 		}
 		tell(org, Automation.VISITS_TIME_OFF, title, body, "Open appointments", "/app/crm/appointments", false);
+	}
+
+	/* ── Booked with a provider who is not in network ───────────────── */
+
+	@ScheduledJob(key = "visits-not-in-network", name = "Booked visits not in network", group = "Joined modules", every = "600000",
+			about = "Operations + Patient Access. Every 10 minutes: tells once when a denied or ended payer approval affects booked visits.")
+	public void visitsNotInNetwork() {
+		visitsNotInNetwork(Instant.now());
+	}
+
+	void visitsNotInNetwork(Instant now) {
+		store.each(Automation.VISITS_NOT_IN_NETWORK, now, (practice, today) -> visitsNotInNetwork(practice, now));
+	}
+
+	private void visitsNotInNetwork(Practice practice, Instant now) {
+		UUID org = practice.id();
+		BillingCheck.Affected affected = billing.notInNetwork(org, now, practice.zone());
+		// Open or approved again: forgotten, so a later denial is news
+		store.forget(org, "network:", affected.closed().stream().map(k -> "network:" + k).collect(Collectors.toSet()));
+		List<NotInNetwork> news = affected.list().stream().filter(n -> store.first(org, "network:" + n.providerId() + ":" + n.payerId())).toList();
+		if (news.isEmpty()) {
+			return;
+		}
+		Map<UUID, Person> canOpen = store.people(org, Automation.VISITS_NOT_IN_NETWORK).stream().collect(Collectors.toMap(Person::userId, p -> p));
+		Map<Person, List<NotInNetwork>> byPerson = new LinkedHashMap<>();
+		for (NotInNetwork n : news) {
+			for (Person to : canOpen.containsKey(n.ownerUserId()) ? List.of(canOpen.get(n.ownerUserId())) : store.recipients(org, Automation.VISITS_NOT_IN_NETWORK)) {
+				byPerson.computeIfAbsent(to, k -> new ArrayList<>()).add(n);
+			}
+		}
+		byPerson.forEach((to, list) -> {
+			int visits = list.stream().mapToInt(NotInNetwork::visits).sum();
+			LocalDate first = list.stream().map(NotInNetwork::first).min(LocalDate::compareTo).orElseThrow();
+			String count = visits == 1 ? "1 booked visit is" : visits + " booked visits are";
+			String title = list.size() == 1 ? count + " affected: " + list.get(0).provider() + " is not in network with " + list.get(0).payer()
+					: count + " with a provider who is not in network";
+			String body = list.stream().map(n -> n.provider() + " is not in network with " + n.payer() + ": " + (n.visits() == 1 ? "1 booked visit, on " : n.visits() + " booked visits, the first on ")
+					+ DATE.format(n.first()) + ".").collect(Collectors.joining("\n"))
+					+ "\n\nChoose another provider for " + (visits == 1 ? "this visit" : "these visits") + ", or talk to the patient" + (visits == 1 ? "" : "s") + " before the visit.";
+			boolean mayOpenVisits = store.permissions(org, to.userId()).contains("appointments");
+			String path = mayOpenVisits ? "/app/crm/appointments?billing=RED&from=" + first : "/app/providers/payers";
+			messages.alert(org, Automation.VISITS_NOT_IN_NETWORK, to.userId(), title, body, path, true, false);
+			messages.email(org, Automation.VISITS_NOT_IN_NETWORK, to, title, "Hi " + to.firstName() + ",\n\n" + body + OperationsReminders.SIGNATURE,
+					mayOpenVisits ? "Open appointments" : "Open credentialing", path);
+			JobRun.ok(1);
+		});
 	}
 
 	private static String plain(String name) {

@@ -45,9 +45,15 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 public class ComplianceService {
 
 	static final int DUE_WINDOW_DAYS = 90;
+	/** It comes back every 120 days, so 90 days would show it as due almost always. */
+	private static final int CAQH_WINDOW_DAYS = 30;
+	public static final String CAQH_ATTESTATION = "CAQH attestation";
 	/** Start of the source key of a credential task. */
 	public static final String TASK_KEY = "ops-compliance:";
-	private static final Set<String> OPEN_ENROLLMENT = Set.of("Application submitted", "In process", "Additional info requested");
+	private static final Set<String> WAITING_ENROLLMENT = Set.of("Application submitted", "In process");
+	private static final Set<String> UNFINISHED_ENROLLMENT = Set.of("Not started", "Application submitted", "In process", "Additional info requested");
+	/** Enrollments that ended or were never wanted say nothing about readiness. */
+	private static final Set<String> CLOSED_ENROLLMENT = Set.of("Not participating (by choice)", "Terminated");
 	private static final Set<String> OPEN_PRIVILEGE = Set.of("Application submitted", "Credentials committee review", "MEC / board approval pending");
 
 	private final OpsSupport ops;
@@ -62,6 +68,8 @@ public class ComplianceService {
 	private final OpsFileRepository fileRepository;
 	private final org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto;
 	private final AutomationStore automations;
+	private final OfficialChecks checks;
+	private final ApplicationFile application;
 
 	public ComplianceService(
 			OpsSupport ops,
@@ -75,8 +83,11 @@ public class ComplianceService {
 			TrackerRowRepository rowRepository,
 			OpsFileRepository fileRepository,
 			org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.projects.application.PmAutoService> pmAuto,
-			AutomationStore automations
+			AutomationStore automations,
+			OfficialChecks checks,
+			ApplicationFile application
 	) {
+		this.application = application;
 		this.ops = ops;
 		this.defaults = defaults;
 		this.staffRepository = staffRepository;
@@ -89,6 +100,7 @@ public class ComplianceService {
 		this.fileRepository = fileRepository;
 		this.pmAuto = pmAuto;
 		this.automations = automations;
+		this.checks = checks;
 	}
 
 	@Transactional
@@ -122,9 +134,11 @@ public class ComplianceService {
 		Map<UUID, List<Privilege>> privileges = privilegeRepository.findByOrganizationId(org).stream().collect(Collectors.groupingBy(Privilege::getStaffId));
 		Map<UUID, List<TrackerRow>> rows = rowRepository.findByOrganizationId(org).stream().filter(r -> tabs.containsKey(r.getTabId())).collect(Collectors.groupingBy(TrackerRow::getStaffId));
 		Map<UUID, List<OpsFile>> files = fileRepository.findByOrganizationIdAndSpaceOrderByCreatedAtDesc(org, "VAULT").stream()
-				.filter(f -> f.getStaffId() != null && f.getExpiresOn() != null)
+				.filter(f -> f.getStaffId() != null)
 				.collect(Collectors.groupingBy(OpsFile::getStaffId));
 
+		Map<UUID, List<OfficialChecks.Finding>> findings = checks.problems(org);
+		Map<UUID, ApplicationFile.History> histories = application.histories(org, today);
 		List<Checked> out = new ArrayList<>();
 		for (StaffMember m : staffRepository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(org, true)) {
 			if (m.getStatus() == EmploymentStatus.INACTIVE) {
@@ -134,9 +148,70 @@ public class ComplianceService {
 					enrollments.getOrDefault(m.getId(), List.of()),
 					privileges.getOrDefault(m.getId(), List.of()),
 					rows.getOrDefault(m.getId(), List.of()),
-					files.getOrDefault(m.getId(), List.of()))));
+					files.getOrDefault(m.getId(), List.of()),
+					findings.getOrDefault(m.getId(), List.of()),
+					histories.getOrDefault(m.getId(), new ApplicationFile.History(false, false)))));
 		}
 		return out;
+	}
+
+	public enum PayerProblem {
+		DENIED, INFO_REQUESTED, FOLLOW_UP_LATE, SLOW
+	}
+
+	/** One payer application that waits for the practice. {@code since} is the follow-up day, or the day it was sent. */
+	public record PayerIssue(UUID enrollmentId, StaffMember provider, String payer, PayerProblem problem, LocalDate since, Integer usualDays, UUID ownerUserId) {
+	}
+
+	/** Every payer application of a working provider that someone should act on. Only reads. */
+	@Transactional(readOnly = true)
+	public List<PayerIssue> payerIssues(UUID org, LocalDate today) {
+		Map<UUID, Payer> payers = payerRepository.findByOrganizationIdOrderBySortOrderAscNameAsc(org).stream().collect(Collectors.toMap(Payer::getId, Function.identity()));
+		Map<UUID, List<PayerEnrollment>> enrollments = enrollmentRepository.findByOrganizationId(org).stream().collect(Collectors.groupingBy(PayerEnrollment::getStaffId));
+		List<PayerIssue> out = new ArrayList<>();
+		for (StaffMember m : staffRepository.findByOrganizationIdAndProviderOrderByLastNameAscFirstNameAsc(org, true)) {
+			if (m.getStatus() == EmploymentStatus.INACTIVE) {
+				continue;
+			}
+			List<PayerEnrollment> mine = enrollments.getOrDefault(m.getId(), List.of());
+			for (PayerEnrollment e : mine) {
+				Payer p = payers.get(e.getPayerId());
+				PayerProblem problem = problem(e, p, today);
+				if (problem != null) {
+					out.add(new PayerIssue(e.getId(), m, payerLabel(e, p, mine), problem, problem == PayerProblem.SLOW ? e.getSubmittedOn() : e.getFollowUpOn(),
+							p == null ? null : p.getTypicalDays(), e.getOwnerUserId()));
+				}
+			}
+		}
+		return out;
+	}
+
+	/** What is wrong with an application, or null. It is not slow while a follow-up day is planned. */
+	private static PayerProblem problem(PayerEnrollment e, Payer p, LocalDate today) {
+		if ("Denied".equals(e.getStatus())) {
+			return PayerProblem.DENIED;
+		}
+		if ("Additional info requested".equals(e.getStatus())) {
+			return PayerProblem.INFO_REQUESTED;
+		}
+		if (!WAITING_ENROLLMENT.contains(e.getStatus())) {
+			return null;
+		}
+		if (e.getFollowUpOn() != null) {
+			return e.getFollowUpOn().isBefore(today) ? PayerProblem.FOLLOW_UP_LATE : null;
+		}
+		return p != null && p.getTypicalDays() != null && e.getSubmittedOn() != null && e.getSubmittedOn().plusDays(p.getTypicalDays()).isBefore(today)
+				? PayerProblem.SLOW : null;
+	}
+
+	/** The payer's short name, with state, group and plan when the provider has this payer more than once. */
+	private static String payerLabel(PayerEnrollment e, Payer p, List<PayerEnrollment> mine) {
+		String name = p == null ? "Payer" : p.getShortName();
+		if (mine.stream().filter(o -> o.getPayerId().equals(e.getPayerId())).count() < 2) {
+			return name;
+		}
+		String which = java.util.stream.Stream.of(e.getState(), e.getGroupInfo(), e.getProducts()).filter(v -> v != null && !v.isBlank()).collect(Collectors.joining(", "));
+		return which.isEmpty() ? name : name + " (" + which + ")";
 	}
 
 	/** When Projects auto-from-Ops is on, opens one task for each overdue/due credential. Returns the keys of what is due now. */
@@ -163,7 +238,7 @@ public class ComplianceService {
 
 	ProviderCompliance evaluate(StaffMember m, LocalDate today, Map<UUID, Payer> payers, Map<UUID, Facility> facilities,
 			Map<UUID, TrackerTab> tabs, List<PayerEnrollment> enrollments, List<Privilege> privileges, List<TrackerRow> rows,
-			List<OpsFile> files) {
+			List<OpsFile> files, List<OfficialChecks.Finding> findings, ApplicationFile.History history) {
 		Tally t = new Tally(today);
 
 		// Core credentials on the provider record
@@ -179,8 +254,13 @@ public class ComplianceService {
 		}
 		if (m.getCaqhId() == null) {
 			t.missing("CAQH", "CAQH ProView ID not on file");
+		} else if (m.getCaqhAttestedOn() == null) {
+			t.missing("CAQH", CAQH_ATTESTATION + " date not set");
 		} else {
-			t.ok();
+			t.expiry("CAQH", CAQH_ATTESTATION, OfficialChecks.caqhDue(m), null, CAQH_WINDOW_DAYS);
+		}
+		for (OfficialChecks.Finding f : findings) {
+			t.action("Checks", "CONFIRMED".equals(f.status()) ? f.title().replace("Possible match", "Confirmed match") : f.title(), null);
 		}
 		if (m.getDeaNumber() != null) {
 			t.expiry("DEA", "DEA registration", m.getDeaExpiresOn(), null);
@@ -199,30 +279,53 @@ public class ComplianceService {
 		// Documents with an expiration date: only the newest copy of each document type counts,
 		// so an old copy that was replaced by a renewal does not show as expired.
 		Map<String, LocalDate> docExpiry = new java.util.TreeMap<>();
+		Set<String> onFile = new java.util.HashSet<>();
 		for (OpsFile f : files) {
+			onFile.add(f.getDocType());
+			if (f.getExpiresOn() == null) {
+				continue;
+			}
 			String type = f.getDocType() == null || f.getDocType().isBlank() ? f.getName() : f.getDocType();
 			docExpiry.merge(type, f.getExpiresOn(), (a, b) -> a.isAfter(b) ? a : b);
 		}
 		docExpiry.forEach((type, exp) -> t.expiry("Document", type, exp, null));
+		for (String type : RequiredDocuments.of(m)) {
+			if (!onFile.contains(type)) {
+				t.missing("Document", type + " not on file");
+			} else if (!docExpiry.containsKey(type)) {
+				t.ok();
+			}
+		}
+
+		// Kept in the application file. A paper on file, from before, counts too.
+		t.done("Application", "Work history not complete", history.work() || onFile.contains("Work history and gap explanation"));
+		t.done("Application", "Peer references not complete", history.references() || onFile.contains("Peer references"));
 
 		// Payers. Each enrollment counts once in readiness (payerTotal); its open items are listed but not counted again.
 		int approved = 0;
 		int payersReady = 0;
 		for (PayerEnrollment e : enrollments) {
 			Payer p = payers.get(e.getPayerId());
-			String payer = p == null ? "Payer" : p.getShortName();
+			String payer = payerLabel(e, p, enrollments);
 			if ("Approved".equals(e.getStatus())) {
 				approved++;
 				if (e.getRecredDue() == null || t.flag("Payer", payer + " re-credentialing", e.getRecredDue())) {
 					payersReady++;
 				}
-			} else if ("Additional info requested".equals(e.getStatus())) {
-				t.list("Payer", payer + ": more information requested", "ACTION", e.getFollowUpOn());
-			} else if (OPEN_ENROLLMENT.contains(e.getStatus()) && e.getFollowUpOn() != null && e.getFollowUpOn().isBefore(today)) {
-				t.list("Payer", payer + ": follow-up overdue", "ACTION", e.getFollowUpOn());
+				continue;
+			}
+			PayerProblem problem = problem(e, p, today);
+			if (problem != null) {
+				switch (problem) {
+					case DENIED -> t.list("Payer", payer + ": application denied", "ACTION", null);
+					case INFO_REQUESTED -> t.list("Payer", payer + ": more information requested", "ACTION", e.getFollowUpOn());
+					case FOLLOW_UP_LATE -> t.list("Payer", payer + ": follow-up overdue", "ACTION", e.getFollowUpOn());
+					case SLOW -> t.list("Payer", payer + ": waiting longer than usual", "ACTION", e.getSubmittedOn().plusDays(p.getTypicalDays()));
+				}
 			}
 		}
-		int payerTotal = (int) enrollments.stream().filter(e -> !"Not participating (by choice)".equals(e.getStatus())).count();
+		int payerTotal = (int) enrollments.stream().filter(e -> !CLOSED_ENROLLMENT.contains(e.getStatus())).count();
+		boolean enrolling = enrollments.stream().anyMatch(e -> UNFINISHED_ENROLLMENT.contains(e.getStatus()));
 
 		// Hospital privileges. Each privilege counts once in readiness; applications still in process do not count either way.
 		int granted = 0;
@@ -241,6 +344,12 @@ public class ComplianceService {
 				} else if (t.flag("Privileges", label, p.getReappointDue())) {
 					privilegesReady++;
 				}
+				if (p.getOppeDue() != null) {
+					t.flag("Privileges", fac + " OPPE review", p.getOppeDue());
+				}
+			} else if ("Denied".equals(p.getStatus())) {
+				privilegesCounted++;
+				t.list("Privileges", fac + ": privileges denied", "ACTION", null);
 			} else if (!OPEN_PRIVILEGE.contains(p.getStatus()) && !"Resigned / inactive".equals(p.getStatus())) {
 				privilegesCounted++;
 			}
@@ -312,7 +421,7 @@ public class ComplianceService {
 				.sorted(Comparator.comparingInt((ComplianceItem i) -> rank(i.state())).thenComparing(i -> i.days() == null ? Long.MAX_VALUE : i.days()))
 				.toList();
 		String status = items.stream().anyMatch(i -> !"DUE".equals(i.state())) ? "Action needed"
-				: !items.isEmpty() ? "Renewal coming up" : "Fully compliant";
+				: !items.isEmpty() ? "Renewal coming up" : enrolling ? "Enrollment in progress" : "Fully compliant";
 		return new ProviderCompliance(m.getId(), OpsSupport.displayName(m), status, readiness, items, t.checks, t.okCount,
 				approved, payerTotal, granted, privileges.size(), credits, need, m.getLicenseExpiresOn());
 	}
@@ -380,6 +489,14 @@ public class ComplianceService {
 			items.add(new ComplianceItem(kind, label, "MISSING", null, null, null));
 		}
 
+		void done(String kind, String label, boolean done) {
+			if (done) {
+				ok();
+			} else {
+				missing(kind, label);
+			}
+		}
+
 		void action(String kind, String label, LocalDate due) {
 			checks++;
 			Long days = due == null ? null : ChronoUnit.DAYS.between(today, due);
@@ -406,6 +523,10 @@ public class ComplianceService {
 		}
 
 		void expiry(String kind, String label, LocalDate exp, String detail) {
+			expiry(kind, label, exp, detail, DUE_WINDOW_DAYS);
+		}
+
+		void expiry(String kind, String label, LocalDate exp, String detail, int window) {
 			if (exp == null) {
 				// A record on file without an expiration date cannot be shown as current
 				missing(kind, label + " expiration date not set");
@@ -415,7 +536,7 @@ public class ComplianceService {
 			long days = ChronoUnit.DAYS.between(today, exp);
 			if (days < 0) {
 				items.add(new ComplianceItem(kind, label, "EXPIRED", exp, days, detail));
-			} else if (days <= DUE_WINDOW_DAYS) {
+			} else if (days <= window) {
 				items.add(new ComplianceItem(kind, label, "DUE", exp, days, detail));
 				okCount++;
 			} else {

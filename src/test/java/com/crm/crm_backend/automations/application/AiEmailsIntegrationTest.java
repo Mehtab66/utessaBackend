@@ -458,7 +458,7 @@ class AiEmailsIntegrationTest extends BillingIntegrationTestBase {
 		mvc.perform(get("/api/v1/automations").cookie(owner)).andExpect(status().isOk())
 				.andExpect(jsonPath("$.automations[?(@.key == 'weekly-review')].module").value("All modules"))
 				.andExpect(jsonPath("$.automations[?(@.key == 'weekly-review')].hears[0]").value("OWNER Tester"))
-				.andExpect(jsonPath("$.automations[8].note").doesNotExist());
+				.andExpect(jsonPath("$.automations[?(@.key == 'morning-summary' && @.note != null)]").isEmpty());
 		aiIs(false, false);
 		mvc.perform(get("/api/v1/automations").cookie(owner))
 				.andExpect(jsonPath("$.automations[?(@.key == 'weekly-review')].note").value("Not working yet: AI is not set up for your practice."));

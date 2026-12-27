@@ -38,7 +38,7 @@ public class FileCipher {
 	public FileCipher(@Value("${app.file-encryption-key:}") String secret) {
 		String s = secret == null ? "" : secret.trim();
 		if (s.isEmpty()) {
-			log.warn("FILE_ENCRYPTION_KEY is not set: referral and fax files are stored without encryption.");
+			log.warn("FILE_ENCRYPTION_KEY is not set: referral, fax and Operations files are stored without encryption.");
 			key = null;
 			keyId = null;
 			return;

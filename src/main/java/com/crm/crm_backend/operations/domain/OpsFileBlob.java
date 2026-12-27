@@ -2,10 +2,10 @@ package com.crm.crm_backend.operations.domain;
 
 import java.util.UUID;
 
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
+import com.crm.crm_backend.crm.domain.EncryptedFile;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -16,13 +16,14 @@ import lombok.Setter;
 @Setter
 @Entity
 @Table(name = "ops_file_blobs")
+/** The bytes of one Operations file, encrypted in the database. */
 public class OpsFileBlob {
 
 	@Id
 	@Column(name = "file_id")
 	private UUID fileId;
 
-	@JdbcTypeCode(SqlTypes.VARBINARY)
+	@Convert(converter = EncryptedFile.class)
 	@Column(nullable = false, columnDefinition = "bytea")
 	private byte[] data;
 }

@@ -68,6 +68,7 @@ public final class StaffDtos {
 			@Size(max = 50) String caqhId,
 			@Size(max = 100) String licenseType,
 			@Size(max = 100) String licenseNumber,
+			@jakarta.validation.constraints.Pattern(regexp = "^$|^[A-Z]{2}$", message = "Use a two-letter state.") String licenseState,
 			LocalDate licenseExpiresOn,
 			@Size(max = 150) String location,
 			LocalDate startDate,
@@ -134,6 +135,7 @@ public final class StaffDtos {
 			String caqhId,
 			String licenseType,
 			String licenseNumber,
+			String licenseState,
 			LocalDate licenseExpiresOn,
 			String location,
 			LocalDate startDate,
@@ -145,7 +147,12 @@ public final class StaffDtos {
 			String notes,
 			List<Map<String, Object>> credentials,
 			Instant createdAt,
-			Instant updatedAt
+			Instant updatedAt,
+			/** Document types this person should have on file. */
+			List<String> requiredDocuments
 	) {
+	}
+
+	public record CredentialChangeResponse(UUID id, String field, String oldValue, String newValue, String changedBy, Instant createdAt) {
 	}
 }

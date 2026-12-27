@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /** Request and response shapes for the Practice Operations suite. */
@@ -56,6 +57,11 @@ public final class OpsDtos {
 			LocalDate recredDue,
 			LocalDate followUpOn,
 			@Size(max = 150) String ownerName,
+			/** The team member who works on it. Their name replaces {@code ownerName}. */
+			UUID ownerUserId,
+			/** A practice group. Its name replaces {@code groupInfo}. */
+			UUID groupId,
+			@Pattern(regexp = "^$|^[A-Z]{2}$", message = "Use a two-letter state.") String state,
 			String notes,
 			/** Optional note saved to the history with this update. */
 			String note
@@ -66,8 +72,13 @@ public final class OpsDtos {
 			UUID id, UUID staffId, UUID payerId, String status, String products, String enrollmentType,
 			String groupInfo, String method, LocalDate submittedOn, String reference, String providerPin,
 			LocalDate effectiveOn, LocalDate recredDue, LocalDate followUpOn, String ownerName, String notes,
-			List<Map<String, Object>> history, Instant createdAt, Instant updatedAt
+			List<Map<String, Object>> history, Instant createdAt, Instant updatedAt, UUID ownerUserId, String state,
+			UUID groupId
 	) {
+	}
+
+	/** Someone who can be given a payer application. */
+	public record AssigneeResponse(UUID userId, String name) {
 	}
 
 	/* ── Hospital privileges ───────────────────────────────────────────── */
