@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -17,6 +18,13 @@ import com.crm.crm_backend.mail.domain.MailMessage;
 public interface MailMessageRepository extends JpaRepository<MailMessage, UUID> {
 
 	Optional<MailMessage> findByIdAndOrganizationIdAndUserId(UUID id, UUID organizationId, UUID userId);
+
+	List<MailMessage> findByMailboxId(UUID mailboxId);
+
+	/** Copied mail of one mailbox, removed when that mailbox is connected to a different account. */
+	@Modifying(flushAutomatically = true)
+	@Query("delete from MailMessage m where m.mailboxId = :box")
+	int deleteByMailboxId(@Param("box") UUID mailboxId);
 
 	/** Which of these provider ids this mailbox already has. */
 	@Query("select m.providerMessageId from MailMessage m where m.mailboxId = :box and m.providerMessageId in :ids")

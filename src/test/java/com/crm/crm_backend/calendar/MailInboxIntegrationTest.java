@@ -60,8 +60,12 @@ class MailInboxIntegrationTest extends GoogleCalendarTestBase {
 	}
 
 	private void connectGmail(Person who, String sub, String mailScopes) throws Exception {
+		connectGmail(who, sub, mailScopes, "dana@practice.example");
+	}
+
+	private void connectGmail(Person who, String sub, String mailScopes, String email) throws Exception {
 		when(google.exchangeCode("code-" + sub)).thenReturn(tokenResponse(ALL_SCOPES + " " + mailScopes,
-				"dana@practice.example", "practice.example", sub));
+				email, "practice.example", sub));
 		when(google.calendarGet(eq("ya29.access-" + sub), anyString())).thenReturn(calendarList());
 		when(google.authorizeUrl(anyString(), anyString(), eq(false), eq(true))).thenReturn("https://accounts.google.com/o/oauth2/v2/auth?gmail");
 		mvc.perform(get("/api/v1/mail/connect-url").param("provider", "GOOGLE").cookie(who.cookie())).andExpect(status().isOk());
@@ -173,6 +177,66 @@ class MailInboxIntegrationTest extends GoogleCalendarTestBase {
 		mvc.perform(post("/api/v1/calendar/google/disconnect").cookie(owner.cookie())).andExpect(status().isNoContent());
 		assertThat(mailboxes.findById(boxId)).isEmpty();
 		assertThat(messages.findAll().stream().filter(m -> m.getMailboxId().equals(boxId))).isEmpty();
+	}
+
+	@Test
+	void switchingToAnotherGmailDoesNotKeepThePreviousInbox() throws Exception {
+		Patient p = new Patient();
+		p.setOrganizationId(org);
+		p.setFullName("Jane Patient");
+		p.setEmail("jane.patient@example.com");
+		p = patients.saveAndFlush(p);
+
+		connectGmail(owner, "sub-mail");
+		fakeGmail("sub-mail");
+		mvc.perform(post("/api/v1/mail/sync").cookie(owner.cookie())).andExpect(status().isOk());
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=INBOX").path("total").asLong()).isEqualTo(1);
+		assertThat(activities.findByOrganizationIdAndPatientIdOrderByOccurredAtDesc(org, p.getId()))
+				.extracting(Activity::getActivityType).contains(ActivityType.EMAIL);
+		UUID boxId = mailboxes.findByOrganizationIdAndUserIdOrderByProviderAsc(org, owner.userId()).get(0).getId();
+
+		// Same Utessa user, a different Gmail: the first account's copies must go.
+		connectGmail(owner, "sub-other", GoogleClient.SCOPE_GMAIL_READ, "other@gmail.example");
+		JsonNode afterSwitch = getJson(owner, "/api/v1/mail/status");
+		assertThat(afterSwitch.path("mailboxes").get(0).path("email").asText()).isEqualTo("other@gmail.example");
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=INBOX").path("total").asLong()).isZero();
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=SENT").path("total").asLong()).isZero();
+		assertThat(messages.findByMailboxId(boxId)).isEmpty();
+		assertThat(activities.findByOrganizationIdAndPatientIdOrderByOccurredAtDesc(org, p.getId()))
+				.extracting(Activity::getActivityType).doesNotContain(ActivityType.EMAIL);
+
+		when(google.gmailGet(eq("ya29.access-sub-other"), startsWith("/users/me/messages?")))
+				.thenReturn(json.readTree("{\"messages\":[{\"id\":\"n1\"}]}"));
+		when(google.gmailGet(eq("ya29.access-sub-other"), startsWith("/users/me/messages/n1"))).thenReturn(json.readTree("""
+				{"id":"n1","threadId":"tn1","labelIds":["INBOX"],"snippet":"Second account","internalDate":"%d",
+				 "payload":{"mimeType":"text/plain","headers":[
+				   {"name":"From","value":"Sam <sam@example.com>"},
+				   {"name":"To","value":"other@gmail.example"},
+				   {"name":"Subject","value":"Only the new inbox"}],
+				  "body":{"data":"%s"}}}
+				""".formatted(System.currentTimeMillis() - 1_800_000, b64("Hello from the other Gmail"))));
+		JsonNode synced = json.readTree(mvc.perform(post("/api/v1/mail/sync").cookie(owner.cookie()))
+				.andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+		assertThat(synced.path("added").asInt()).isEqualTo(1);
+		JsonNode inbox = getJson(owner, "/api/v1/mail/messages?folder=INBOX");
+		assertThat(inbox.path("total").asLong()).isEqualTo(1);
+		assertThat(inbox.path("items").get(0).path("subject").asText()).isEqualTo("Only the new inbox");
+		assertThat(inbox.toString()).doesNotContain("Appointment question").doesNotContain("jane.patient@example.com");
+	}
+
+	@Test
+	void reconnectingTheSameGmailKeepsCopiedMail() throws Exception {
+		connectGmail(owner, "sub-mail");
+		fakeGmail("sub-mail");
+		mvc.perform(post("/api/v1/mail/sync").cookie(owner.cookie())).andExpect(status().isOk());
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=INBOX").path("total").asLong()).isEqualTo(1);
+
+		connectGmail(owner, "sub-mail");
+		assertThat(getJson(owner, "/api/v1/mail/status").path("mailboxes").get(0).path("email").asText())
+				.isEqualTo("dana@practice.example");
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=INBOX").path("total").asLong()).isEqualTo(1);
+		assertThat(getJson(owner, "/api/v1/mail/messages?folder=INBOX").path("items").get(0).path("subject").asText())
+				.isEqualTo("Appointment question");
 	}
 
 	@Test

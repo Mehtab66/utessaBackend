@@ -68,10 +68,16 @@ public class MicrosoftCalendarService {
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final long STATE_TTL_SECONDS = 600;
 	private org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail;
+	private org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.mail.application.MailSyncService> mailSync;
 
 	@org.springframework.beans.factory.annotation.Autowired
 	void setTeamMail(org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail) {
 		this.teamMail = teamMail;
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setMailSync(org.springframework.beans.factory.ObjectProvider<com.crm.crm_backend.mail.application.MailSyncService> mailSync) {
+		this.mailSync = mailSync;
 	}
 	static final String MS = CalConnection.PROVIDER_MICROSOFT;
 	static final String ORIGIN_MICROSOFT = "MICROSOFT";
@@ -243,8 +249,9 @@ public class MicrosoftCalendarService {
 			return n;
 		});
 		if (c.getAccountSubject() != null && subject != null && !subject.equals(c.getAccountSubject())) {
-			// A different Microsoft account: the old one's calendars no longer apply.
+			// A different Microsoft account: the old one's calendars and copied mail no longer apply.
 			calendars.deleteAll(calendars.findByConnectionIdOrderByPrimaryDescNameAsc(c.getId()));
+			dropCopiedMail(c.getId());
 		}
 		tokens.apply(c, token);
 		c.setAccountSubject(subject);
@@ -720,6 +727,16 @@ public class MicrosoftCalendarService {
 	private static String firstLine(String v) {
 		int cut = v.indexOf('\n');
 		return (cut > 0 ? v.substring(0, cut) : v).strip();
+	}
+
+	private void dropCopiedMail(UUID connectionId) {
+		if (mailSync == null || connectionId == null) {
+			return;
+		}
+		com.crm.crm_backend.mail.application.MailSyncService sync = mailSync.getIfAvailable();
+		if (sync != null) {
+			sync.dropCopiedMail(connectionId);
+		}
 	}
 
 	static String blankToNull(String v) {

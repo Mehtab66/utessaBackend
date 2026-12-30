@@ -28,6 +28,7 @@ import com.crm.crm_backend.calendar.infrastructure.CalCalendarRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalConnectionRepository;
 import com.crm.crm_backend.calendar.infrastructure.CalEventRepository;
 import com.crm.crm_backend.crm.application.TokenCipher;
+import com.crm.crm_backend.mail.application.MailSyncService;
 import com.crm.crm_backend.organization.domain.Membership;
 import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
@@ -64,10 +65,16 @@ public class GoogleCalendarService {
 	private final CalendarAudit audit;
 	private final GooglePushService push;
 	private org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail;
+	private org.springframework.beans.factory.ObjectProvider<MailSyncService> mailSync;
 
 	@org.springframework.beans.factory.annotation.Autowired
 	void setTeamMail(org.springframework.beans.factory.ObjectProvider<TeamMailConnector> teamMail) {
 		this.teamMail = teamMail;
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setMailSync(org.springframework.beans.factory.ObjectProvider<MailSyncService> mailSync) {
+		this.mailSync = mailSync;
 	}
 
 	public GoogleCalendarService(GoogleConfig config, GoogleClient client, GoogleTokens tokens, TokenCipher cipher,
@@ -222,10 +229,11 @@ public class GoogleCalendarService {
 		});
 		boolean otherAccount = c.getAccountSubject() != null && subject != null && !subject.equals(c.getAccountSubject());
 		if (otherAccount) {
-			// A different Google account: the old one's calendars no longer apply, and its grant is ended.
+			// A different Google account: the old one's calendars and copied mail no longer apply, and its grant is ended.
 			push.stopAll(c.getId());
 			client.revoke(cipher.decrypt(c.getRefreshTokenEnc()));
 			calendars.deleteAll(calendars.findByConnectionIdOrderByPrimaryDescNameAsc(c.getId()));
+			dropCopiedMail(c.getId());
 		}
 		tokens.apply(c, token);
 		c.setAccountSubject(subject);
@@ -405,6 +413,16 @@ public class GoogleCalendarService {
 		return new CalendarResponse(c.getId(), c.getName(), c.getColor(), c.getAccessRole(), c.isPrimary(), c.isShown(),
 				c.getTimeZone(), c.getSyncStatus(), c.getLastSyncedAt(), c.getLastSyncError(),
 				c.hasLivePush(Instant.now()), c.isShown() ? c.getPushError() : null);
+	}
+
+	private void dropCopiedMail(UUID connectionId) {
+		if (mailSync == null || connectionId == null) {
+			return;
+		}
+		MailSyncService sync = mailSync.getIfAvailable();
+		if (sync != null) {
+			sync.dropCopiedMail(connectionId);
+		}
 	}
 
 	private static String blankToNull(String v) {
