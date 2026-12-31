@@ -1,0 +1,216 @@
+{
+  "resourceType": "Parameters",
+  "parameter": [
+    {
+      "name": "coverage",
+      "valueReference": {
+        "reference": "Coverage/cov-michael-2001"
+      }
+    },
+    {
+      "name": "order",
+      "resource": {
+        "resourceType": "ServiceRequest",
+        "id": "sr-michael-72148",
+        "status": "draft",
+        "intent": "plan",
+        "code": {
+          "coding": [
+            {
+              "system": "http://www.ama-assn.org/go/cpt",
+              "code": "72148",
+              "display": "Magnetic resonance imaging, spinal canal and contents, lumbar"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/michael-2001"
+        },
+        "reasonCode": [
+          {
+            "coding": [
+              {
+                "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                "code": "M54.51",
+                "display": "Vertebrogenic low back pain"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "context",
+      "resource": {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [
+          {
+            "resource": {
+              "resourceType": "Condition",
+              "id": "cond-michael-m5451",
+              "clinicalStatus": {
+                "coding": [
+                  {
+                    "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+                    "code": "active"
+                  }
+                ]
+              },
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                    "code": "M54.51",
+                    "display": "Vertebrogenic low back pain"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-1",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97110",
+                    "display": "Therapeutic exercises"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-10-01",
+                "end": "2025-10-05"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-2",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97140",
+                    "display": "Manual therapy techniques"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-10-08",
+                "end": "2025-10-12"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-3",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97110",
+                    "display": "Therapeutic exercises"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-10-15",
+                "end": "2025-10-19"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-4",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97140",
+                    "display": "Manual therapy techniques"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-10-22",
+                "end": "2025-10-26"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-5",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97110",
+                    "display": "Therapeutic exercises"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-10-29",
+                "end": "2025-11-02"
+              }
+            }
+          },
+          {
+            "resource": {
+              "resourceType": "Procedure",
+              "id": "proc-michael-pt-6",
+              "status": "completed",
+              "code": {
+                "coding": [
+                  {
+                    "system": "http://www.ama-assn.org/go/cpt",
+                    "code": "97140",
+                    "display": "Manual therapy techniques"
+                  }
+                ]
+              },
+              "subject": {
+                "reference": "Patient/michael-2001"
+              },
+              "performedPeriod": {
+                "start": "2025-11-05",
+                "end": "2025-11-09"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

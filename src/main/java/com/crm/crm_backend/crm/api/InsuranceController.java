@@ -20,11 +20,14 @@ import com.crm.crm_backend.crm.api.dto.InsuranceDtos.CoverageBody;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.InsuranceInfo;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.Settings;
 import com.crm.crm_backend.crm.api.dto.InsuranceDtos.SettingsBody;
+import com.crm.crm_backend.crm.api.dto.PriorAuthDtos.Access;
+import com.crm.crm_backend.crm.api.dto.PriorAuthDtos.AccessBody;
 import com.crm.crm_backend.crm.application.AccessLog;
 import com.crm.crm_backend.crm.application.AvailityAccounts;
 import com.crm.crm_backend.crm.application.EligibilityChecks;
 import com.crm.crm_backend.crm.application.EligibilityClient.Payer;
 import com.crm.crm_backend.crm.application.InsuranceService;
+import com.crm.crm_backend.crm.application.PriorAuthService;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 import jakarta.validation.Valid;
@@ -38,12 +41,14 @@ public class InsuranceController {
 	private final EligibilityChecks checks;
 	private final AccessLog access;
 	private final AvailityAccounts accounts;
+	private final PriorAuthService priorAuth;
 
-	public InsuranceController(InsuranceService insurance, EligibilityChecks checks, AccessLog access, AvailityAccounts accounts) {
+	public InsuranceController(InsuranceService insurance, EligibilityChecks checks, AccessLog access, AvailityAccounts accounts, PriorAuthService priorAuth) {
 		this.insurance = insurance;
 		this.checks = checks;
 		this.access = access;
 		this.accounts = accounts;
+		this.priorAuth = priorAuth;
 	}
 
 	@GetMapping("/patients/{id}")
@@ -92,6 +97,12 @@ public class InsuranceController {
 	public Settings connect(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody AccountBody body) {
 		accounts.connect(principal, body);
 		return insurance.settings(principal);
+	}
+
+	/** Can the practice's live keys use prior authorization with this insurer? */
+	@PostMapping("/account/prior-auth-access")
+	public Access priorAuthAccess(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody AccessBody body) {
+		return priorAuth.access(principal, body.payerId());
 	}
 
 	@DeleteMapping("/account")

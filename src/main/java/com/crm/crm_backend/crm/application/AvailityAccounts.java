@@ -69,6 +69,12 @@ public class AvailityAccounts {
 		return own(r.mode(), cipher.decrypt(r.idEnc()), cipher.decrypt(r.secretEnc()), r.limit());
 	}
 
+	/** The account for sandbox-only features, always at the sandbox address. Null unless the practice's account is in test mode. */
+	Account sandbox(UUID org) {
+		Account a = of(org);
+		return "TEST".equals(a.mode()) ? new Account(a.own(), a.mode(), a.clientId(), a.clientSecret(), a.scope(), sandboxBase, a.monthlyLimit()) : null;
+	}
+
 	private Account own(String mode, String id, String secret, int limit) {
 		String base = "LIVE".equals(mode) ? liveBase : sandboxBase;
 		boolean works = id != null && secret != null && !base.isEmpty();

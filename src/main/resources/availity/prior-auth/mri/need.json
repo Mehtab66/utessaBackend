@@ -1,0 +1,86 @@
+{
+  "hook": "order-sign",
+  "hookInstance": "c1d2e3f4-a5b6-7890-cdef-234567890123",
+  "context": {
+    "userId": "Practitioner/prac-5FD8AA9E",
+    "patientId": "Patient/michael-2001",
+    "draftOrders": {
+      "resourceType": "Bundle",
+      "type": "collection",
+      "entry": [
+        {
+          "fullUrl": "https://um.azp.availity.com/fhir/4.0/ServiceRequest/SR-M2001-001",
+          "resource": {
+            "resourceType": "ServiceRequest",
+            "id": "SR-M2001-001",
+            "status": "draft",
+            "intent": "plan",
+            "code": {
+              "coding": [
+                {
+                  "system": "http://www.ama-assn.org/go/cpt",
+                  "code": "72148",
+                  "display": "MRI lumbar spine without contrast"
+                }
+              ]
+            },
+            "subject": {
+              "reference": "Patient/michael-2001"
+            },
+            "occurrenceDateTime": "2026-06-15",
+            "authoredOn": "2026-06-01T14:10:00Z",
+            "reasonCode": [
+              {
+                "coding": [
+                  {
+                    "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                    "code": "M54.51",
+                    "display": "Vertebrogenic low back pain"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "prefetch": {
+    "patient": {
+      "resourceType": "Patient",
+      "id": "michael-2001",
+      "name": [
+        {
+          "family": "TORRES",
+          "given": [
+            "MICHAEL"
+          ]
+        }
+      ],
+      "gender": "male",
+      "birthDate": "1979-11-04"
+    },
+    "coverage": {
+      "resourceType": "Bundle",
+      "type": "searchset",
+      "entry": [
+        {
+          "resource": {
+            "resourceType": "Coverage",
+            "id": "cov-michael-2001",
+            "status": "active",
+            "subscriberId": "MBR2001",
+            "beneficiary": {
+              "reference": "Patient/michael-2001"
+            },
+            "payor": [
+              {
+                "reference": "Organization/payer-avtest"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

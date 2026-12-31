@@ -1,0 +1,86 @@
+{
+  "hook": "order-sign",
+  "hookInstance": "c3d4e5f6-a7b8-9012-cdef-123456789012",
+  "context": {
+    "userId": "Practitioner/prac-5FD8AA9E",
+    "patientId": "Patient/ethan-3004",
+    "draftOrders": {
+      "resourceType": "Bundle",
+      "type": "collection",
+      "entry": [
+        {
+          "fullUrl": "https://um.azp.availity.com/fhir/4.0/ServiceRequest/SR-E3004-001",
+          "resource": {
+            "resourceType": "ServiceRequest",
+            "id": "SR-E3004-001",
+            "status": "draft",
+            "intent": "plan",
+            "code": {
+              "coding": [
+                {
+                  "system": "http://www.ama-assn.org/go/cpt",
+                  "code": "99214",
+                  "display": "Office or other outpatient visit, established patient, moderate complexity"
+                }
+              ]
+            },
+            "subject": {
+              "reference": "Patient/ethan-3004"
+            },
+            "occurrenceDateTime": "2026-04-20",
+            "authoredOn": "2026-04-01T13:15:00Z",
+            "reasonCode": [
+              {
+                "coding": [
+                  {
+                    "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                    "code": "Z00.00",
+                    "display": "Encounter for general adult medical examination without abnormal findings"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "prefetch": {
+    "patient": {
+      "resourceType": "Patient",
+      "id": "ethan-3004",
+      "name": [
+        {
+          "family": "BROOKS",
+          "given": [
+            "ETHAN"
+          ]
+        }
+      ],
+      "gender": "male",
+      "birthDate": "1968-07-30"
+    },
+    "coverage": {
+      "resourceType": "Bundle",
+      "type": "searchset",
+      "entry": [
+        {
+          "resource": {
+            "resourceType": "Coverage",
+            "id": "cov-ethan-3004",
+            "status": "active",
+            "subscriberId": "MBR3004",
+            "beneficiary": {
+              "reference": "Patient/ethan-3004"
+            },
+            "payor": [
+              {
+                "reference": "Organization/payer-avtest"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

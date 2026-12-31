@@ -605,11 +605,64 @@ public class AvailityClient implements EligibilityClient {
 
 	// ── the connection ──────────────────────────────────────────────────
 
+	record Reply(int status, JsonNode body) {
+	}
+
+	/** One prior authorization request (FHIR) with a ready body. Sandbox only: never call it with anything about a real patient. */
+	Reply priorAuth(Account sandbox, String payerId, String path, String body) {
+		if (!"TEST".equals(sandbox.mode())) {
+			throw new IllegalStateException("Prior authorization is built for the sandbox only.");
+		}
+		try {
+			HttpResponse<String> res = send(sandbox, "POST", "/api/v1/prior-auth/fhir/r4/" + path, body, payerId);
+			return new Reply(res.statusCode(), read(res.body()));
+		} catch (RefusedException ex) {
+			throw new ApiException(HttpStatus.BAD_GATEWAY, ex.blocked ? "Availity's firewall blocks Utessa's server. Please contact Utessa support."
+					: "Availity refused this request. The sandbox keys may be wrong, or they may not be allowed to use prior authorization.");
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new ApiException(HttpStatus.BAD_GATEWAY, "The request was stopped. Try again.");
+		} catch (IOException ex) {
+			log.warn("Prior authorization request failed: {}", ex.getClass().getSimpleName());
+			throw new ApiException(HttpStatus.BAD_GATEWAY, "Availity did not answer. Try again in a minute.");
+		}
+	}
+
+	/**
+	 * Which prior authorization services does this insurer offer this account? Works with live keys too: only the insurer's ID goes out.
+	 * Status 401: the keys were not accepted. 0: Availity's firewall stopped us.
+	 */
+	Reply priorAuthServices(Account a, String payerId) {
+		String path = "/api/v1/prior-auth/fhir/r4/cds-services";
+		try {
+			HttpResponse<String> res = once(a, "GET", path, null, payerId);
+			if (res.statusCode() == 401) {
+				sessions.remove(keys(a)); // it ended earlier than promised
+				res = once(a, "GET", path, null, payerId);
+			}
+			log.info("Prior authorization access check: HTTP {}", res.statusCode());
+			return new Reply(res.statusCode() == 403 && blocked(res) ? 0 : res.statusCode(), read(res.body()));
+		} catch (RefusedException ex) {
+			return new Reply(ex.blocked ? 0 : 401, null);
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new ApiException(HttpStatus.BAD_GATEWAY, "The check was stopped. Try again.");
+		} catch (IOException ex) {
+			log.warn("Prior authorization access check failed: {}", ex.getClass().getSimpleName());
+			throw new ApiException(HttpStatus.BAD_GATEWAY, "Availity did not answer. Try again in a minute.");
+		}
+	}
+
 	private HttpResponse<String> send(Account a, String method, String path, String form) throws IOException, InterruptedException {
-		HttpResponse<String> res = once(a, method, path, form);
+		return send(a, method, path, form, null);
+	}
+
+	/** payerId: only prior authorization names the insurer in a header. */
+	private HttpResponse<String> send(Account a, String method, String path, String form, String payerId) throws IOException, InterruptedException {
+		HttpResponse<String> res = once(a, method, path, form, payerId);
 		if (res.statusCode() == 401) {
 			sessions.remove(keys(a)); // it ended earlier than promised
-			res = once(a, method, path, form);
+			res = once(a, method, path, form, payerId);
 		}
 		if (res.statusCode() == 401 || res.statusCode() == 403) {
 			boolean blocked = blocked(res);
@@ -629,9 +682,12 @@ public class AvailityClient implements EligibilityClient {
 		return res.body() != null && res.body().toLowerCase(Locale.ROOT).contains("cloudflare");
 	}
 
-	private HttpResponse<String> once(Account a, String method, String path, String form) throws IOException, InterruptedException {
+	private HttpResponse<String> once(Account a, String method, String path, String form, String payerId) throws IOException, InterruptedException {
 		HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(a.base() + path)).timeout(Duration.ofSeconds(60)).header("Authorization", "Bearer " + token(a))
 				.header("Accept", "application/json").header("Content-Type", "application/json"); // on every request, as Availity's own collection sends it
+		if (payerId != null) {
+			b.header("availity-payer-id", payerId);
+		}
 		return http.send(b.method(method, form == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(form)).build(),
 				HttpResponse.BodyHandlers.ofString());
 	}

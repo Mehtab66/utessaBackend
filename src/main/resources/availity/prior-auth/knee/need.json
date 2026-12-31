@@ -1,0 +1,86 @@
+{
+  "hook": "order-sign",
+  "hookInstance": "d4e5f6a7-b8c9-0123-defa-345678901234",
+  "context": {
+    "userId": "Practitioner/prac-5FD8AA9E",
+    "patientId": "Patient/kyle-5001",
+    "draftOrders": {
+      "resourceType": "Bundle",
+      "type": "collection",
+      "entry": [
+        {
+          "fullUrl": "https://um.azp.availity.com/fhir/4.0/ServiceRequest/SR-K5001-001",
+          "resource": {
+            "resourceType": "ServiceRequest",
+            "id": "SR-K5001-001",
+            "status": "draft",
+            "intent": "plan",
+            "code": {
+              "coding": [
+                {
+                  "system": "http://www.ama-assn.org/go/cpt",
+                  "code": "27447",
+                  "display": "Total knee arthroplasty"
+                }
+              ]
+            },
+            "subject": {
+              "reference": "Patient/kyle-5001"
+            },
+            "occurrenceDateTime": "2026-07-10",
+            "authoredOn": "2026-06-20T10:00:00Z",
+            "reasonCode": [
+              {
+                "coding": [
+                  {
+                    "system": "http://hl7.org/fhir/sid/icd-10-cm",
+                    "code": "M17.11",
+                    "display": "Primary osteoarthritis, right knee"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "prefetch": {
+    "patient": {
+      "resourceType": "Patient",
+      "id": "kyle-5001",
+      "name": [
+        {
+          "family": "CHEN",
+          "given": [
+            "KYLE"
+          ]
+        }
+      ],
+      "gender": "male",
+      "birthDate": "1965-03-22"
+    },
+    "coverage": {
+      "resourceType": "Bundle",
+      "type": "searchset",
+      "entry": [
+        {
+          "resource": {
+            "resourceType": "Coverage",
+            "id": "cov-kyle-5001",
+            "status": "active",
+            "subscriberId": "MBR5001",
+            "beneficiary": {
+              "reference": "Patient/kyle-5001"
+            },
+            "payor": [
+              {
+                "reference": "Organization/payer-avtest"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

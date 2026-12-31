@@ -1,0 +1,95 @@
+{
+  "resourceType": "Bundle",
+  "meta": {
+    "source": "https://um.azp.availity.com/fhir/4.0/sender-tin/593715944",
+    "profile": [
+      "http://hl7.org/fhir/us/davinci-pas/StructureDefinition/profile-pas-inquiry-request-bundle"
+    ]
+  },
+  "identifier": {
+    "system": "https://um.azp.availity.com/fhir/4.0/submitter-transaction-id",
+    "value": "d9e5g0f3-hc31-6e94-1c63-4f8d0g7h2c59"
+  },
+  "type": "collection",
+  "entry": [
+    {
+      "fullUrl": "https://um.azp.availity.com/fhir/4.0/Claim/d9e5g0f3-hc31-6e94-1c63-4f8d0g7h2c59",
+      "resource": {
+        "resourceType": "Claim",
+        "id": "d9e5g0f3-hc31-6e94-1c63-4f8d0g7h2c59",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/davinci-pas/StructureDefinition/profile-claim-inquiry"
+          ]
+        },
+        "status": "active",
+        "type": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/claim-type",
+              "code": "professional"
+            }
+          ]
+        },
+        "use": "preauthorization",
+        "patient": {
+          "reference": "Patient/kyle-5001"
+        },
+        "created": "2026-07-05T10:00:00.000+00:00",
+        "insurer": {
+          "reference": "Organization/payer-avtest"
+        },
+        "provider": {
+          "reference": "PractitionerRole/pr-availity-clinic"
+        },
+        "insurance": [
+          {
+            "sequence": 1,
+            "focal": true,
+            "coverage": {
+              "reference": "Coverage/cov-kyle-5001"
+            },
+            "preAuthRef": "AUTH-PENDED-5001"
+          }
+        ]
+      }
+    },
+    {
+      "fullUrl": "https://um.azp.availity.com/fhir/4.0/MessageHeader/d9e5g0f3-hc31-6e94-1c63-4f8d0g7h2c59",
+      "resource": {
+        "resourceType": "MessageHeader",
+        "id": "d9e5g0f3-hc31-6e94-1c63-4f8d0g7h2c59",
+        "eventCoding": {
+          "system": "https://um.azp.availity.com/fhir/4.0/message-events",
+          "code": "PriorAuthInquiryRequest"
+        },
+        "source": {
+          "name": "Availity",
+          "endpoint": "https://um.azp.availity.com"
+        }
+      }
+    },
+    {
+      "fullUrl": "https://um.azp.availity.com/fhir/4.0/Patient/kyle-5001",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "kyle-5001",
+        "meta": {
+          "profile": [
+            "http://hl7.org/fhir/us/davinci-pas/StructureDefinition/profile-beneficiary"
+          ]
+        },
+        "name": [
+          {
+            "family": "CHEN",
+            "given": [
+              "KYLE"
+            ]
+          }
+        ],
+        "gender": "male",
+        "birthDate": "1965-03-22"
+      }
+    }
+  ]
+}
