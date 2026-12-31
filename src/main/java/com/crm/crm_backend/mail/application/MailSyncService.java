@@ -33,6 +33,7 @@ import com.crm.crm_backend.calendar.application.MicrosoftClient.MicrosoftApiExce
 import com.crm.crm_backend.calendar.application.MicrosoftTokens;
 import com.crm.crm_backend.calendar.domain.CalConnection;
 import com.crm.crm_backend.calendar.infrastructure.CalConnectionRepository;
+import com.crm.crm_backend.crm.infrastructure.ActivityRepository;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.mail.application.MailAddresses.Address;
 import com.crm.crm_backend.mail.domain.MailMailbox;
@@ -67,12 +68,13 @@ public class MailSyncService {
 	private final MicrosoftTokens microsoft;
 	private final MailLinker linker;
 	private final UserRepository users;
+	private final ActivityRepository activities;
 	private final TransactionTemplate tx;
 	private final ConcurrentHashMap<UUID, ReentrantLock> locks = new ConcurrentHashMap<>();
 
 	public MailSyncService(MailMailboxRepository mailboxes, MailMessageRepository messages,
 			CalConnectionRepository connections, GoogleTokens google, MicrosoftTokens microsoft, MailLinker linker,
-			UserRepository users, PlatformTransactionManager txManager) {
+			UserRepository users, ActivityRepository activities, PlatformTransactionManager txManager) {
 		this.mailboxes = mailboxes;
 		this.messages = messages;
 		this.connections = connections;
@@ -80,6 +82,7 @@ public class MailSyncService {
 		this.microsoft = microsoft;
 		this.linker = linker;
 		this.users = users;
+		this.activities = activities;
 		this.tx = new TransactionTemplate(txManager);
 	}
 
@@ -111,9 +114,46 @@ public class MailSyncService {
 				n.setProvider(c.getProvider());
 				return n;
 			});
+			// Same connection row, different Gmail or Outlook account: the old copies must not mix in.
+			if (box.getId() != null && accountChanged(box.getAccountEmail(), c.getAccountEmail())) {
+				resetMailbox(box);
+			}
 			box.setAccountEmail(c.getAccountEmail());
 			return mailboxes.save(box);
 		});
+	}
+
+	/**
+	 * Drops every copied email of this connection. Used when the person signs in with a different Google or
+	 * Microsoft account, so Inbox starts empty and the next sync reads the new mailbox from scratch.
+	 */
+	public void dropCopiedMail(UUID connectionId) {
+		if (connectionId == null) {
+			return;
+		}
+		tx.executeWithoutResult(s -> mailboxes.findByConnectionId(connectionId).ifPresent(this::resetMailbox));
+	}
+
+	private static boolean accountChanged(String previous, String next) {
+		if (previous == null || previous.isBlank() || next == null || next.isBlank()) {
+			return false;
+		}
+		return !previous.trim().equalsIgnoreCase(next.trim());
+	}
+
+	/** Removes copied mail and the patient-timeline entries that came from it, then starts a fresh first sync. */
+	private void resetMailbox(MailMailbox box) {
+		for (MailMessage m : messages.findByMailboxId(box.getId())) {
+			if (m.getActivityId() != null) {
+				activities.findById(m.getActivityId()).ifPresent(activities::delete);
+			}
+		}
+		messages.deleteByMailboxId(box.getId());
+		box.setSyncedThrough(null);
+		box.setLastSyncedAt(null);
+		box.setLastSyncError(null);
+		box.setSyncStatus(MailMailbox.NOT_SYNCED);
+		mailboxes.save(box);
 	}
 
 	public record Result(boolean skipped, int added, int linked, String error) {
