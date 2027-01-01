@@ -119,6 +119,32 @@ public class AutomationStore {
 		return rows.isEmpty() ? new Settings(a.onByDefault(), null, null) : rows.get(0);
 	}
 
+	/** The practice day this automation last ran, and how many messages it sent that day. */
+	public LastRun lastRun(UUID org, Automation a) {
+		java.time.LocalDate day = jdbc.query("SELECT last_day FROM automation_settings WHERE organization_id = ? AND automation_key = ?",
+				(rs, i) -> rs.getObject("last_day", java.time.LocalDate.class), org, a.key()).stream().findFirst().orElse(null);
+		if (day == null) {
+			return new LastRun(null, 0);
+		}
+		Integer alerts = jdbc.queryForObject(
+				"SELECT COUNT(*) FROM automation_alerts WHERE organization_id = ? AND automation_key = ? AND created_at::date = ?",
+				Integer.class, org, a.key(), Date.valueOf(day));
+		Integer emails = jdbc.queryForObject(
+				"SELECT COUNT(*) FROM automation_emails WHERE organization_id = ? AND automation_key = ? AND created_at::date = ? AND status = 'SENT'",
+				Integer.class, org, a.key(), Date.valueOf(day));
+		int texts = 0;
+		if (a == Automation.VISIT_REMINDERS) {
+			Integer sent = jdbc.queryForObject(
+					"SELECT COUNT(*) FROM crm_visit_reminders WHERE organization_id = ? AND created_at::date = ? AND status = 'SENT'",
+					Integer.class, org, Date.valueOf(day));
+			texts = sent == null ? 0 : sent;
+		}
+		return new LastRun(day, (alerts == null ? 0 : alerts) + (emails == null ? 0 : emails) + texts);
+	}
+
+	public record LastRun(java.time.LocalDate day, int messages) {
+	}
+
 	public void save(UUID org, Automation a, Settings s, String by) {
 		jdbc.update("""
 				INSERT INTO automation_settings (organization_id, automation_key, enabled, recipients, texts, updated_by_name)

@@ -49,7 +49,8 @@ public class AutomationController {
 
 	/** {@code recipients} is null while the default people hear. {@code hears} is who gets it now. */
 	public record AutomationView(String key, String label, String about, String module, boolean enabled, String defaultPeople, List<UUID> recipients,
-			List<PersonView> people, List<String> hears, String note, Map<String, String> texts, Map<String, String> standardTexts) {
+			List<PersonView> people, List<String> hears, String note, Map<String, String> texts, Map<String, String> standardTexts,
+			java.time.LocalDate lastRunOn, int lastRunMessages) {
 	}
 
 	public record PageView(String practiceName, String timeZone, boolean timeZoneChosen, String phone, String address, boolean canText,
@@ -91,22 +92,25 @@ public class AutomationController {
 	private AutomationView view(UUID org, Automation a) {
 		Settings s = store.settings(org, a);
 		boolean toPatients = a.defaultPeople() == null;
+		AutomationStore.LastRun ran = store.lastRun(org, a);
 		if (a.module() == null) {
 			return new AutomationView(a.key(), a.label(), a.about(), a.modules(), s.enabled(), a.defaultPeople(), null, null,
 					store.recipients(org, a).stream().map(Person::name).toList(), ai.status(org).ready() ? null : a == Automation.WEEKLY_REVIEW
 							? "Not working yet: AI is not set up for your practice." : "AI is not set up for your practice, so the email comes without the “Start with” line.",
-					null, null);
+					null, null, ran.day(), ran.messages());
 		}
 		if (a.fixedPeople()) {
 			String owner = joined.taskProjectOwner(org);
 			return new AutomationView(a.key(), a.label(), a.about(), a.modules(), s.enabled(), a.defaultPeople(), null, null,
 					owner == null ? List.of() : List.of(owner),
-					owner == null ? "Not working yet: turn on Operations tasks and choose a project in Projects settings." : null, null, null);
+					owner == null ? "Not working yet: turn on Operations tasks and choose a project in Projects settings." : null, null, null,
+					ran.day(), ran.messages());
 		}
 		return new AutomationView(a.key(), a.label(), a.about(), a.modules(), s.enabled(), a.defaultPeople(), s.recipients(),
 				toPatients ? List.of() : store.people(org, a).stream().map(x -> new PersonView(x.userId(), x.name())).toList(),
 				toPatients ? List.of() : store.recipients(org, a).stream().map(Person::name).toList(), null,
-				toPatients ? ReminderTexts.all(s.texts()) : null, toPatients ? ReminderTexts.all(null) : null);
+				toPatients ? ReminderTexts.all(s.texts()) : null, toPatients ? ReminderTexts.all(null) : null,
+				ran.day(), ran.messages());
 	}
 
 	@PutMapping("/practice")
