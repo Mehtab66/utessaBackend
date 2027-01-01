@@ -149,6 +149,13 @@ public class MyProfileService {
 		if (personalEmail != null && !personalEmail.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
 			throw ApiException.badRequest("Enter a valid personal email.");
 		}
+		List<String> problems = new ArrayList<>();
+		addPhoneProblem(problems, r.mobilePhone(), "Mobile phone");
+		addPhoneProblem(problems, r.homePhone(), "Home phone");
+		addPhoneProblem(problems, r.emergencyPhone(), "Emergency phone");
+		if (!problems.isEmpty()) {
+			throw ApiException.badRequest(String.join(" ", problems));
+		}
 		List<String> changed = new ArrayList<>();
 		set(changed, "Preferred name", s.getPreferredName(), clean(r.preferredName(), 100), s::setPreferredName);
 		set(changed, "Mobile phone", s.getMobilePhone(), clean(r.mobilePhone(), 50), s::setMobilePhone);
@@ -199,6 +206,13 @@ public class MyProfileService {
 			changed.add(label);
 		}
 		return true;
+	}
+
+	private static void addPhoneProblem(List<String> problems, String value, String label) {
+		String message = com.crm.crm_backend.shared.validation.ContactChecks.phoneError(value, false, label, false);
+		if (message != null && !message.isBlank()) {
+			problems.add(message);
+		}
 	}
 
 	private static String clean(String v, int max) {

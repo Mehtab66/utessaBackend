@@ -103,7 +103,7 @@ class MyProfileSelfServiceIntegrationTest extends BillingIntegrationTestBase {
 	private UUID linkStaffRecord() {
 		UUID id = UUID.randomUUID();
 		jdbc.update("INSERT INTO staff_members (id, organization_id, first_name, last_name, job_title, category, user_id, mobile_phone) "
-				+ "VALUES (?, ?, 'Sam', 'Staff', 'Front desk', 'Administrative', ?, '555-0100')", id, org, userId);
+				+ "VALUES (?, ?, 'Sam', 'Staff', 'Front desk', 'Administrative', ?, '512-555-0100')", id, org, userId);
 		return id;
 	}
 
@@ -192,7 +192,7 @@ class MyProfileSelfServiceIntegrationTest extends BillingIntegrationTestBase {
 		Cookie me = login(CHROME_WIN);
 
 		send(me, put("/api/v1/me/account"), "{\"fullName\":\"  \"}").andExpect(status().isBadRequest());
-		JsonNode acc = ok(me, put("/api/v1/me/account"), "{\"fullName\":\"Samantha Staff\",\"phone\":\"555-0199\",\"pronouns\":\"she/her\"}");
+		JsonNode acc = ok(me, put("/api/v1/me/account"), "{\"fullName\":\"Samantha Staff\",\"phone\":\"512-555-0199\",\"pronouns\":\"she/her\"}");
 		assertThat(acc.get("fullName").asText()).isEqualTo("Samantha Staff");
 		assertThat(acc.get("pronouns").asText()).isEqualTo("she/her");
 		assertThat(ok(me, get("/api/v1/auth/me"), null).get("fullName").asText()).isEqualTo("Samantha Staff");
@@ -221,7 +221,7 @@ class MyProfileSelfServiceIntegrationTest extends BillingIntegrationTestBase {
 	void personalDetailsSaveWithAHistoryLineAndEquipmentShows() throws Exception {
 		Cookie me = login(CHROME_WIN);
 		// Not linked yet: there's no record to change
-		send(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"555-0101\"}").andExpect(status().isNotFound());
+		send(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"512-555-0101\"}").andExpect(status().isNotFound());
 
 		UUID staffId = linkStaffRecord();
 		jdbc.update("INSERT INTO ops_assets (id, organization_id, asset_type, name, tag, serial, assigned_staff_id, it_username) "
@@ -229,13 +229,13 @@ class MyProfileSelfServiceIntegrationTest extends BillingIntegrationTestBase {
 		jdbc.update("INSERT INTO ops_assets (id, organization_id, asset_type, name) VALUES (?, ?, 'Printer', 'Shared printer')",
 				UUID.randomUUID(), org);
 
-		send(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"555-0100\",\"personalEmail\":\"not-an-email\"}")
+		send(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"512-555-0100\",\"personalEmail\":\"not-an-email\"}")
 				.andExpect(status().isBadRequest());
-		JsonNode prof = ok(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"555-0100\",\"homePhone\":\"555-0300\","
+		JsonNode prof = ok(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"512-555-0100\",\"homePhone\":\"512-555-0300\","
 				+ "\"personalEmail\":\"sam@mail.test\",\"street\":\"12 Elm St\",\"city\":\"Austin\",\"state\":\"TX\",\"zip\":\"78701\","
-				+ "\"emergencyName\":\"Pat Staff\",\"emergencyRelationship\":\"Spouse\",\"emergencyPhone\":\"555-0400\"}");
+				+ "\"emergencyName\":\"Pat Staff\",\"emergencyRelationship\":\"Spouse\",\"emergencyPhone\":\"512-555-0400\"}");
 		JsonNode rec = prof.get("record");
-		assertThat(rec.get("homePhone").asText()).isEqualTo("555-0300");
+		assertThat(rec.get("homePhone").asText()).isEqualTo("512-555-0300");
 		assertThat(rec.get("city").asText()).isEqualTo("Austin");
 		assertThat(rec.get("emergencyName").asText()).isEqualTo("Pat Staff");
 		// Job title is not something the person can change
@@ -252,9 +252,9 @@ class MyProfileSelfServiceIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(gear.get(0).has("itUsername")).isFalse();
 
 		// Saving the same values again adds no new history line
-		ok(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"555-0100\",\"homePhone\":\"555-0300\","
+		ok(me, put("/api/v1/me/profile/personal"), "{\"mobilePhone\":\"512-555-0100\",\"homePhone\":\"512-555-0300\","
 				+ "\"personalEmail\":\"sam@mail.test\",\"street\":\"12 Elm St\",\"city\":\"Austin\",\"state\":\"TX\",\"zip\":\"78701\","
-				+ "\"emergencyName\":\"Pat Staff\",\"emergencyRelationship\":\"Spouse\",\"emergencyPhone\":\"555-0400\"}");
+				+ "\"emergencyName\":\"Pat Staff\",\"emergencyRelationship\":\"Spouse\",\"emergencyPhone\":\"512-555-0400\"}");
 		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM access_audit WHERE subject_user_id = ? AND action = 'PROFILE_UPDATED'",
 				Integer.class, userId)).isEqualTo(1);
 	}

@@ -92,6 +92,10 @@ public class AccountService {
 		User u = user(p);
 		String name = PersonNames.requireFullName(r.fullName(), "Name");
 		String phone = clean(r.phone(), 50);
+		String phoneProblem = com.crm.crm_backend.shared.validation.ContactChecks.phoneError(phone, false, "Phone", false);
+		if (!phoneProblem.isEmpty()) {
+			throw com.crm.crm_backend.shared.exception.ApiException.badRequest(phoneProblem);
+		}
 		String pronouns = clean(r.pronouns(), 40);
 		List<String> changed = new ArrayList<>();
 		if (!name.equals(u.getFullName())) {
