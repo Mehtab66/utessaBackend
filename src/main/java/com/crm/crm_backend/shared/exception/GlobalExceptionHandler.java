@@ -73,12 +73,22 @@ public class GlobalExceptionHandler {
 			}
 			return max == null ? label + " is too long." : label + " can be at most " + max + " characters.";
 		}
+		if (message != null && (message.startsWith("must be greater than or equal to")
+				|| message.startsWith("must be less than or equal to"))) {
+			return fieldLabel(error.getField()) + ": " + message + ".";
+		}
 		return message;
 	}
 
 	private static String fieldLabel(String field) {
 		if (field == null || field.isBlank()) {
 			return "This field";
+		}
+		if ("mrn".equalsIgnoreCase(field)) {
+			return "MRN";
+		}
+		if ("npi".equalsIgnoreCase(field) || field.toLowerCase().endsWith("npi")) {
+			return "NPI";
 		}
 		String spaced = field.replaceAll("([a-z])([A-Z])", "$1 $2").replace('_', ' ');
 		return spaced.substring(0, 1).toUpperCase() + spaced.substring(1);

@@ -1,6 +1,9 @@
 package com.crm.crm_backend.shared.validation;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** ZIP, phone, email, date, FTE, hours and pay checks shared by CRM and Operations. */
@@ -9,6 +12,15 @@ public final class ContactChecks {
 	private static final Pattern ZIP = Pattern.compile("^\\d{5}(-\\d{4})?$");
 	private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 	private static final Pattern NUMBER = Pattern.compile("^-?\\d+(\\.\\d+)?$");
+	private static final Pattern NPI = Pattern.compile("^\\d{10}$");
+	private static final Pattern DEA = Pattern.compile("^[A-Za-z]{2}\\d{7}$");
+	private static final Pattern ICD10 = Pattern.compile("^[A-TV-Z][0-9][0-9A-Z](\\.[0-9A-Z]{1,4})?$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern MRN = Pattern.compile("^[A-Za-z0-9-]{1,100}$");
+	private static final Pattern WEBSITE = Pattern.compile("^(https?://)?([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/.*)?$");
+	private static final Set<String> STATES = Set.of(
+			"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
+			"LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH",
+			"OK", "OR", "PA", "PR", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY");
 
 	private ContactChecks() {
 	}
@@ -62,6 +74,126 @@ public final class ContactChecks {
 		}
 		if (value.getYear() < 1900) {
 			return label + " must be in 1900 or later.";
+		}
+		if (value.isBefore(LocalDate.now().minusYears(120))) {
+			return label + " cannot be more than 120 years ago.";
+		}
+		return "";
+	}
+
+	public static String stateError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		if (!STATES.contains(raw.toUpperCase(Locale.US))) {
+			return "Choose a state from the list.";
+		}
+		return "";
+	}
+
+	public static String npiError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		if (!NPI.matcher(raw).matches()) {
+			return label + " must be 10 digits.";
+		}
+		return "";
+	}
+
+	public static String deaError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		if (!DEA.matcher(raw).matches()) {
+			return label + " must be 2 letters followed by 7 digits.";
+		}
+		return "";
+	}
+
+	public static String icd10Error(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		for (String part : raw.split("[,;\\s]+")) {
+			if (part.isBlank()) {
+				continue;
+			}
+			if (!ICD10.matcher(part).matches()) {
+				return label + " must be a valid ICD-10 code, such as M54.5.";
+			}
+		}
+		return "";
+	}
+
+	public static String mrnError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		if (raw.length() > 100) {
+			return "MRN can be at most 100 characters.";
+		}
+		if (!MRN.matcher(raw).matches()) {
+			return "MRN can only contain letters, digits and dashes.";
+		}
+		return "";
+	}
+
+	public static String websiteError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		if (!WEBSITE.matcher(raw).matches()) {
+			return "Enter a valid website, such as https://example.com.";
+		}
+		return "";
+	}
+
+	public static String notPastDateError(LocalDate value, String label) {
+		if (value == null) {
+			return "";
+		}
+		if (value.isBefore(LocalDate.now())) {
+			return label + " cannot be in the past.";
+		}
+		return "";
+	}
+
+	public static String notFutureDateError(LocalDate value, String label) {
+		if (value == null) {
+			return "";
+		}
+		if (value.isAfter(LocalDate.now())) {
+			return label + " cannot be in the future.";
+		}
+		return "";
+	}
+
+	public static String moneyError(BigDecimal value, String label) {
+		if (value == null) {
+			return "";
+		}
+		if (value.signum() < 0) {
+			return label + " cannot be negative.";
+		}
+		return "";
+	}
+
+	public static String wholeNumberError(Integer value, int min, Integer max, String label) {
+		if (value == null) {
+			return "";
+		}
+		if (value < min) {
+			return min <= 0 ? label + " cannot be negative." : label + " must be at least " + min + ".";
+		}
+		if (max != null && value > max) {
+			return label + " cannot be more than " + max + ".";
 		}
 		return "";
 	}
