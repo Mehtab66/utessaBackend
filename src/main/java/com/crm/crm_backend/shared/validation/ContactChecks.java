@@ -99,10 +99,26 @@ public final class ContactChecks {
 		if (raw.isEmpty()) {
 			return required ? label + " is required." : "";
 		}
-		if (!NPI.matcher(raw).matches()) {
-			return label + " must be 10 digits.";
+		if (!NPI.matcher(raw).matches() || !validNpi(raw)) {
+			return "The NPI is not valid.";
 		}
 		return "";
+	}
+
+	/** The last digit of an NPI is a check digit (Luhn, with 80840 in front). */
+	public static boolean validNpi(String npi) {
+		if (npi == null || !npi.matches("[12]\\d{9}")) {
+			return false;
+		}
+		int sum = 24;
+		for (int i = 0; i < 10; i++) {
+			int d = npi.charAt(9 - i) - '0';
+			if (i % 2 == 1) {
+				d = d * 2 > 9 ? d * 2 - 9 : d * 2;
+			}
+			sum += d;
+		}
+		return sum % 10 == 0;
 	}
 
 	public static String deaError(String value, boolean required, String label) {
@@ -218,11 +234,18 @@ public final class ContactChecks {
 	}
 
 	public static String moneyError(BigDecimal value, String label) {
+		return moneyError(value, label, new BigDecimal("9999999.99"));
+	}
+
+	public static String moneyError(BigDecimal value, String label, BigDecimal max) {
 		if (value == null) {
 			return "";
 		}
 		if (value.signum() < 0) {
 			return label + " cannot be negative.";
+		}
+		if (max != null && value.compareTo(max) > 0) {
+			return "Enter an amount up to " + max.toPlainString() + ".";
 		}
 		return "";
 	}

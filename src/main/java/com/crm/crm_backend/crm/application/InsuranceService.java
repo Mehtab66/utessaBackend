@@ -275,17 +275,6 @@ public class InsuranceService {
 
 	/** The last digit of an NPI is a check digit (Luhn, with 80840 in front). */
 	public static boolean validNpi(String npi) {
-		if (!npi.matches("[12]\\d{9}")) {
-			return false;
-		}
-		int sum = 24;
-		for (int i = 0; i < 10; i++) {
-			int d = npi.charAt(9 - i) - '0';
-			if (i % 2 == 1) {
-				d = d * 2 > 9 ? d * 2 - 9 : d * 2;
-			}
-			sum += d;
-		}
-		return sum % 10 == 0;
+		return com.crm.crm_backend.shared.validation.ContactChecks.validNpi(npi);
 	}
 }

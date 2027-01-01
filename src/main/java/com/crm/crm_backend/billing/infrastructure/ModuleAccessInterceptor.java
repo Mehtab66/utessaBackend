@@ -10,6 +10,9 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 import com.crm.crm_backend.billing.application.EntitlementService;
 import com.crm.crm_backend.billing.domain.BillingModule;
+import com.crm.crm_backend.organization.domain.Organization;
+import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
+import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,9 +38,11 @@ public class ModuleAccessInterceptor implements HandlerInterceptor {
 			Map.entry("/api/v1/projects", BillingModule.PROJECTS));
 
 	private final EntitlementService entitlements;
+	private final OrganizationRepository organizations;
 
-	public ModuleAccessInterceptor(EntitlementService entitlements) {
+	public ModuleAccessInterceptor(EntitlementService entitlements, OrganizationRepository organizations) {
 		this.entitlements = entitlements;
+		this.organizations = organizations;
 	}
 
 	@Override
@@ -60,6 +65,10 @@ public class ModuleAccessInterceptor implements HandlerInterceptor {
 			return true;
 		}
 		entitlements.requireModule(p.organizationId(), module);
+		Organization org = organizations.findById(p.organizationId()).orElse(null);
+		if (org != null && org.getEnabledServices() != null && !org.getEnabledServices().contains(module.key())) {
+			throw ApiException.forbidden(module.label() + " is turned off. Turn it on in Apps & modules.");
+		}
 		return true;
 	}
 

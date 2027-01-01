@@ -50,7 +50,20 @@ public class GlobalExceptionHandler {
 
 	@ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
 	public ResponseEntity<ErrorResponse> handleTooLarge(HttpServletRequest request) {
-		return build(HttpStatus.PAYLOAD_TOO_LARGE, "Files can be up to 10 MB together.", request.getRequestURI());
+		return build(HttpStatus.PAYLOAD_TOO_LARGE, "File is too big. Files can be up to 10 MB.", request.getRequestURI());
+	}
+
+	@ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+	public ResponseEntity<ErrorResponse> handleMethod(HttpServletRequest request) {
+		return build(HttpStatus.METHOD_NOT_ALLOWED, "That action is not available.", request.getRequestURI());
+	}
+
+	@ExceptionHandler({
+			org.springframework.web.servlet.resource.NoResourceFoundException.class,
+			org.springframework.web.servlet.NoHandlerFoundException.class
+	})
+	public ResponseEntity<ErrorResponse> handleNotFound(Exception ex, HttpServletRequest request) {
+		return build(HttpStatus.NOT_FOUND, "Not found.", request.getRequestURI());
 	}
 
 	@ExceptionHandler(Exception.class)
