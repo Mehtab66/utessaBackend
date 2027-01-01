@@ -268,10 +268,8 @@ public class PatientService {
 				saved.getReasonForVisit());
 
 		if (request.nextFollowUp() != null) {
-			taskService.createSystemTask(principal, saved.getId(), null, null,
-					"Follow up with " + saved.getFullName(), "CALL", saved.getPriority(),
-					atNineAm(request.nextFollowUp()), saved.getOwnerUserId());
-		} else if (speedToLead && saved.isLead() && saved.getLeadStatus() == LeadStatus.NEW) {
+			createFollowUpTask(principal, saved, request.nextFollowUp());
+		} else if (speedToLead && saved.isLead() && saved.getLeadStatus() == LeadStatus.NEW && !saved.isDoNotContact()) {
 			long minutes = saved.getPriority() == Priority.URGENT || saved.getPriority() == Priority.HIGH ? 15 : 60;
 			taskService.createSystemTask(principal, saved.getId(), null, null,
 					TaskService.FIRST_CONTACT_PREFIX + saved.getFullName(), "CALL", saved.getPriority(),
@@ -311,9 +309,10 @@ public class PatientService {
 					"Assigned to " + (saved.getOwnerName() == null ? "nobody" : saved.getOwnerName()), null);
 		}
 		if (request.nextFollowUp() != null && !request.nextFollowUp().equals(previousFollowUp)) {
-			taskService.createSystemTask(principal, saved.getId(), null, null,
-					"Follow up with " + saved.getFullName(), "CALL", saved.getPriority(),
-					atNineAm(request.nextFollowUp()), saved.getOwnerUserId());
+			if (request.nextFollowUp().isBefore(LocalDate.now())) {
+				throw ApiException.badRequest("Follow-up date cannot be in the past.");
+			}
+			createFollowUpTask(principal, saved, request.nextFollowUp());
 		}
 		return toResponse(repository.findById(saved.getId()).orElse(saved));
 	}
@@ -354,6 +353,11 @@ public class PatientService {
 		patient.setLeadStatus(LeadStatus.CONVERTED);
 		String mrn = request == null ? null : CrmSupport.clean(request.mrn());
 		if (mrn != null) {
+			String mrnProblem = com.crm.crm_backend.shared.validation.ContactChecks.mrnError(mrn, false, "MRN");
+			if (!mrnProblem.isEmpty()) {
+				throw ApiException.badRequest(mrnProblem);
+			}
+			requireUniqueMrn(patient, mrn);
 			patient.setMrn(mrn);
 		}
 		markConverted(patient);
@@ -391,6 +395,15 @@ public class PatientService {
 		ActivityType type = request.type();
 		if (type == ActivityType.STATUS_CHANGE || type == ActivityType.SYSTEM) {
 			throw ApiException.badRequest("This activity type is recorded automatically.");
+		}
+		if (patient.isDoNotContact() && (type == ActivityType.CALL_INBOUND || type == ActivityType.CALL_OUTBOUND
+				|| type == ActivityType.SMS || type == ActivityType.EMAIL)) {
+			throw ApiException.badRequest("This person asked not to be contacted. Calls, texts and emails cannot be logged.");
+		}
+		if ((type == ActivityType.CALL_INBOUND || type == ActivityType.CALL_OUTBOUND)
+				&& "Reached".equalsIgnoreCase(CrmSupport.clean(request.callOutcome()))
+				&& (patient.getPhone() == null || patient.getPhone().isBlank())) {
+			throw ApiException.badRequest("Reached cannot be logged when there is no phone number.");
 		}
 		if (request.opportunityId() != null) {
 			// only link to an opportunity of this practice that belongs to this patient
@@ -641,9 +654,19 @@ public class PatientService {
 		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.phoneError(r.altPhone(), false, "Alternate phone", false));
 		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.emailError(r.email(), false, "Email"));
 		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.dateOfBirthError(r.dateOfBirth(), "Date of birth"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.zipError(r.zip(), false, "ZIP"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.stateError(r.state(), false, "State"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.mrnError(r.mrn(), false, "MRN"));
+		if (r.reasonForVisit() != null && r.reasonForVisit().trim().length() > 500) {
+			problems.add("Reason for visit can be at most 500 characters.");
+		}
+		if (r.nextFollowUp() != null && r.nextFollowUp().isBefore(LocalDate.now()) && p.getId() == null) {
+			problems.add("First follow-up cannot be in the past.");
+		}
 		if (!problems.isEmpty()) {
 			throw ApiException.badRequest(String.join(" ", problems));
 		}
+		requireUniqueMrn(p, r.mrn());
 		p.setFirstName(firstName);
 		p.setLastName(lastName);
 		p.setFullName(CrmSupport.joinName(firstName, lastName));
@@ -658,10 +681,11 @@ public class PatientService {
 		p.setPreferredContact(CrmSupport.clean(r.preferredContact()));
 		p.setPreferredLanguage(CrmSupport.clean(r.preferredLanguage()));
 		p.setBestTimeToCall(CrmSupport.clean(r.bestTimeToCall()));
-		p.setConsentCall(r.consentCall() == null || r.consentCall());
-		p.setConsentSms(Boolean.TRUE.equals(r.consentSms()));
-		p.setConsentEmail(Boolean.TRUE.equals(r.consentEmail()));
-		p.setDoNotContact(Boolean.TRUE.equals(r.doNotContact()));
+		boolean dnc = Boolean.TRUE.equals(r.doNotContact());
+		p.setDoNotContact(dnc);
+		p.setConsentCall(!dnc && (r.consentCall() == null || r.consentCall()));
+		p.setConsentSms(!dnc && Boolean.TRUE.equals(r.consentSms()));
+		p.setConsentEmail(!dnc && Boolean.TRUE.equals(r.consentEmail()));
 		p.setStreet(CrmSupport.clean(r.street()));
 		p.setCity(CrmSupport.clean(r.city()));
 		p.setState(CrmSupport.clean(r.state()));
@@ -725,6 +749,26 @@ public class PatientService {
 
 	private static Instant atNineAm(LocalDate date) {
 		return date.atTime(LocalTime.of(9, 0)).atZone(ZoneId.systemDefault()).toInstant();
+	}
+
+	private void requireUniqueMrn(Patient current, String mrn) {
+		String clean = CrmSupport.clean(mrn);
+		if (clean == null) {
+			return;
+		}
+		repository.findFirstByOrganizationIdAndMrnIgnoreCase(support.orgId(), clean).ifPresent((other) -> {
+			if (current.getId() == null || !other.getId().equals(current.getId())) {
+				throw ApiException.badRequest("This MRN is already used by " + other.getFullName() + ".");
+			}
+		});
+	}
+
+	private void createFollowUpTask(UserPrincipal principal, Patient saved, LocalDate day) {
+		boolean dnc = saved.isDoNotContact();
+		taskService.createSystemTask(principal, saved.getId(), null, null,
+				(dnc ? "Follow up (do not contact) with " : "Follow up with ") + saved.getFullName(),
+				dnc ? "FOLLOW_UP" : "CALL", saved.getPriority(),
+				atNineAm(day), saved.getOwnerUserId());
 	}
 
 	private static <E extends Enum<E>> E parse(Class<E> type, String value) {

@@ -207,6 +207,15 @@ public class OpportunityService {
 		o.setServiceLine(CrmSupport.clean(r.serviceLine()));
 		o.setStage(r.stage() == null ? OpportunityStage.INQUIRY : r.stage());
 		o.setPriority(r.priority() == null ? Priority.MEDIUM : r.priority());
+		if (r.estimatedValue() != null && r.estimatedValue().signum() < 0) {
+			throw ApiException.badRequest("Estimated value cannot be negative.");
+		}
+		if (r.probability() != null && (r.probability() < 0 || r.probability() > 100)) {
+			throw ApiException.badRequest("Probability must be between 0 and 100%.");
+		}
+		if (o.getId() == null && r.expectedCloseDate() != null && r.expectedCloseDate().isBefore(java.time.LocalDate.now())) {
+			throw ApiException.badRequest("Expected decision date cannot be in the past.");
+		}
 		o.setEstimatedValue(r.estimatedValue());
 		o.setProbability(r.probability());
 		o.setExpectedCloseDate(r.expectedCloseDate());

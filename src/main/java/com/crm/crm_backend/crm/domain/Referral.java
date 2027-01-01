@@ -195,6 +195,10 @@ public class Referral extends CrmAuditedEntity {
 
 	/** Why the authorization does not cover the visit that is still ahead, or null. */
 	public String authorizationProblem() {
+		if (authorizationExpiresOn != null && authorizationExpiresOn.isBefore(LocalDate.now())
+				&& status != ReferralStatus.COMPLETED && status != ReferralStatus.CANCELLED) {
+			return "Authorization has expired";
+		}
 		if (authorizationStatus == null || "NOT_NEEDED".equals(authorizationStatus) || !switch (status) {
 			case ACCEPTED, AUTHORIZATION_PENDING, CONTACTING_PATIENT, SCHEDULED, NO_SHOW -> true;
 			default -> false;

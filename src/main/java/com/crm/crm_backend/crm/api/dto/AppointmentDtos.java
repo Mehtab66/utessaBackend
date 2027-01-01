@@ -25,7 +25,7 @@ public final class AppointmentDtos {
 			@Size(max = 30) String mode,
 			AppointmentStatus status,
 			@NotNull(message = "Start date & time is required.") Instant startsAt,
-			@Min(5) @Max(600) Integer durationMinutes,
+			@Min(value = 5, message = "Duration must be at least 5 minutes.") @Max(value = 600, message = "Duration cannot be more than 600 minutes.") Integer durationMinutes,
 			@Size(max = 150) String providerName,
 			@Size(max = 150) String location,
 			UUID assignedUserId,

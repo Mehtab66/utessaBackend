@@ -50,7 +50,7 @@ public final class PatientDtos {
 			@Size(max = 150) String interestedService,
 			@Size(max = 150) String preferredProvider,
 			@Size(max = 150) String preferredLocation,
-			String reasonForVisit,
+			@Size(max = 500) String reasonForVisit,
 			@Size(max = 150) String insurancePayer,
 			@Size(max = 150) String insurancePlan,
 			@Size(max = 100) String insuranceMemberId,

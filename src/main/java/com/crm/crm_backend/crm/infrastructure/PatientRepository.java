@@ -20,6 +20,8 @@ public interface PatientRepository extends JpaRepository<Patient, UUID>, JpaSpec
 
 	Optional<Patient> findByIdAndOrganizationId(UUID id, UUID organizationId);
 
+	Optional<Patient> findFirstByOrganizationIdAndMrnIgnoreCase(UUID organizationId, String mrn);
+
 	List<Patient> findByOrganizationIdAndIdIn(UUID organizationId, Collection<UUID> ids);
 
 	long countByOrganizationId(UUID organizationId);

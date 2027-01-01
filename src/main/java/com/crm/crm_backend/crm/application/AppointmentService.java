@@ -43,6 +43,7 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 public class AppointmentService {
 
 	private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE MMM d, h:mm a");
+	private static final DateTimeFormatter WHEN_WITH_YEAR = DateTimeFormatter.ofPattern("EEE MMM d, yyyy, h:mm a");
 
 	private final AppointmentRepository repository;
 	private final RecallRepository recallRepository;
@@ -348,8 +349,19 @@ public class AppointmentService {
 		a.setTitle(title != null ? title : typeLabel(type) + " · " + patient.getFullName());
 		a.setMode(r.mode() == null || r.mode().isBlank() ? "IN_PERSON" : r.mode().trim());
 		a.setStatus(r.status() == null ? AppointmentStatus.SCHEDULED : r.status());
+		int duration = r.durationMinutes() == null ? 30 : r.durationMinutes();
+		if (duration < 5) {
+			throw ApiException.badRequest("Duration must be at least 5 minutes.");
+		}
+		if (duration > 600) {
+			throw ApiException.badRequest("Duration cannot be more than 600 minutes.");
+		}
+		if (r.startsAt() != null && r.startsAt().isBefore(Instant.now())
+				&& a.getStatus() == AppointmentStatus.SCHEDULED) {
+			throw ApiException.badRequest("A scheduled appointment cannot be in the past. Use Completed or No-show for a past visit.");
+		}
 		a.setStartsAt(r.startsAt());
-		a.setDurationMinutes(r.durationMinutes() == null ? 30 : r.durationMinutes());
+		a.setDurationMinutes(duration);
 		String provider = CrmSupport.clean(r.providerName());
 		// The same name keeps its provider, also after that provider was renamed
 		if (a.getProviderId() == null || provider == null || !provider.equalsIgnoreCase(a.getProviderName())) {
@@ -382,7 +394,8 @@ public class AppointmentService {
 	}
 
 	private static String format(Instant instant) {
-		return WHEN.format(instant.atZone(ZoneId.systemDefault()));
+		var zoned = instant.atZone(ZoneId.systemDefault());
+		return (zoned.getYear() == LocalDate.now(ZoneId.systemDefault()).getYear() ? WHEN : WHEN_WITH_YEAR).format(zoned);
 	}
 
 	static String typeLabel(String type) {

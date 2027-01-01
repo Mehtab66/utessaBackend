@@ -526,6 +526,13 @@ public class ReferralService {
 	}
 
 	private void apply(Referral r, ReferralRequest req) {
+		java.util.ArrayList<String> problems = new java.util.ArrayList<>();
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.phoneError(req.officeFax(), false, "Office fax", false));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.npiError(req.referringProviderNpi(), false, "NPI"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.icd10Error(req.diagnosisCodes(), false, "Diagnosis (ICD-10)"));
+		if (!problems.isEmpty()) {
+			throw ApiException.badRequest(String.join(" ", problems));
+		}
 		r.setReferralPartnerId(req.referralPartnerId());
 		r.setOfficeName(CrmSupport.clean(req.officeName()));
 		r.setOfficeFax(CrmSupport.clean(req.officeFax()));
@@ -614,5 +621,11 @@ public class ReferralService {
 
 	private static String lower(String value) {
 		return value == null ? null : value.toLowerCase();
+	}
+
+	private static void addProblem(java.util.List<String> problems, String message) {
+		if (message != null && !message.isBlank()) {
+			problems.add(message);
+		}
 	}
 }
