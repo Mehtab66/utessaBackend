@@ -28,6 +28,8 @@ public interface StaffMemberRepository extends JpaRepository<StaffMember, UUID> 
 
 	long countByOrganizationIdAndStatus(UUID organizationId, EmploymentStatus status);
 
+	long countByOrganizationIdAndProviderAndStatus(UUID organizationId, boolean provider, EmploymentStatus status);
+
 	@Query("""
 			select count(s) from StaffMember s
 			where s.organizationId = :orgId

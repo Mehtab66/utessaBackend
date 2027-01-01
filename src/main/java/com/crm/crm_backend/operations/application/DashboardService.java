@@ -95,7 +95,7 @@ public class DashboardService {
 				: null;
 		Long providers = seesProviders ? staffRepository.countByOrganizationIdAndProvider(orgId, true) : null;
 		Long expiring = seesProviders ? staffRepository.countExpiringLicenses(orgId, LocalDate.now().plusDays(60)) : null;
-		Long onboarding = seesStaff ? staffRepository.countByOrganizationIdAndStatus(orgId, EmploymentStatus.ONBOARDING) : null;
+		Long onboarding = seesStaff ? staffRepository.countByOrganizationIdAndProviderAndStatus(orgId, false, EmploymentStatus.ONBOARDING) : null;
 		Long baaGaps = seesVendors
 				? vendorRepository.countByOrganizationIdAndBaaStatusIn(orgId, List.of(VendorBaaStatus.PENDING, VendorBaaStatus.MISSING))
 				: null;
@@ -109,8 +109,10 @@ public class DashboardService {
 			lowStock = items.stream()
 					.filter(i -> i.getReorderLevel() != null && i.getQty() <= i.getReorderLevel())
 					.count();
+			boolean inventoryAdmin = RoleGuard.has(principal, "vendors");
 			openRequests = inventoryRequests.findByOrganizationIdOrderByCreatedAtDesc(orgId).stream()
 					.filter(r -> OPEN_REQUESTS.contains(r.getStatus()))
+					.filter(r -> inventoryAdmin || principal.userId().equals(r.getRequestedBy()))
 					.count();
 		}
 
