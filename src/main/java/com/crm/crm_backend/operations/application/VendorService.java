@@ -63,6 +63,18 @@ public class VendorService {
 	}
 
 	private void apply(Vendor v, VendorRequest r) {
+		java.util.ArrayList<String> problems = new java.util.ArrayList<>();
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.phoneError(r.phone(), false, "Phone", false));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.websiteError(r.website(), false, "Website"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.notFutureDateError(r.baaSignedOn(), "BAA signed date"));
+		if (r.contractStart() != null && r.contractEnd() != null && !r.contractEnd().isAfter(r.contractStart())) {
+			problems.add("Contract end must be after contract start.");
+		}
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.wholeNumberError(r.cancellationNoticeDays(), 0, null, "Cancellation notice"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.moneyError(r.monthlyCost(), "Monthly cost"));
+		if (!problems.isEmpty()) {
+			throw ApiException.badRequest(String.join(" ", problems));
+		}
 		v.setName(r.name().trim());
 		v.setCategory(r.category().trim());
 		v.setFolder(blankToNull(r.folder() != null ? r.folder() : r.category()));
@@ -80,8 +92,12 @@ public class VendorService {
 		v.setCancellationNoticeDays(r.cancellationNoticeDays());
 		v.setMonthlyCost(r.monthlyCost());
 		v.setPaymentTerms(blankToNull(r.paymentTerms()));
-		v.setBaaStatus(r.baaStatus() == null ? VendorBaaStatus.PENDING : r.baaStatus());
 		v.setBaaSignedOn(r.baaSignedOn());
+		if (r.baaSignedOn() != null && !r.baaSignedOn().isAfter(java.time.LocalDate.now())) {
+			v.setBaaStatus(VendorBaaStatus.SIGNED);
+		} else {
+			v.setBaaStatus(r.baaStatus() == null ? VendorBaaStatus.PENDING : r.baaStatus());
+		}
 		v.setNotes(blankToNull(r.notes()));
 		v.setActive(r.active() == null || r.active());
 		v.setDocumentsJson(r.documents() == null ? new ArrayList<>() : new ArrayList<>(r.documents()));
@@ -96,6 +112,12 @@ public class VendorService {
 				v.isActive(), v.getDocumentsJson() == null ? List.of() : v.getDocumentsJson(),
 				v.getCreatedAt(), v.getUpdatedAt()
 		);
+	}
+
+	private static void addProblem(java.util.List<String> problems, String message) {
+		if (message != null && !message.isBlank()) {
+			problems.add(message);
+		}
 	}
 
 	private String blankToNull(String value) {

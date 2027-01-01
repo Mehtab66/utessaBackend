@@ -79,8 +79,17 @@ public class InventoryService {
 		i.setVendorName(OpsSupport.clean(r.vendorName()));
 		i.setCategory(OpsSupport.clean(r.category()));
 		i.setUnit(OpsSupport.clean(r.unit()));
+		if (r.price() != null && r.price().signum() < 0) {
+			throw ApiException.badRequest("Unit price cannot be negative.");
+		}
+		if (r.qty() != null && r.qty() < 0) {
+			throw ApiException.badRequest("On hand cannot be negative.");
+		}
+		if (r.reorderLevel() != null && r.parLevel() != null && r.reorderLevel() > r.parLevel()) {
+			throw ApiException.badRequest("Reorder at cannot be higher than par level.");
+		}
 		i.setPrice(r.price());
-		i.setQty(Math.max(0, r.qty() == null ? 0 : r.qty()));
+		i.setQty(r.qty() == null ? 0 : r.qty());
 		i.setReorderLevel(r.reorderLevel());
 		i.setParLevel(r.parLevel());
 		i.setLocation(OpsSupport.clean(r.location()));
@@ -203,6 +212,12 @@ public class InventoryService {
 		ops.require(principal, "inventory");
 		if (r.qty() == null || r.qty() < 1) {
 			throw ApiException.badRequest("Quantity must be at least 1.");
+		}
+		if (r.qty() > 10000) {
+			throw ApiException.badRequest("Quantity cannot be more than 10,000.");
+		}
+		if (r.neededBy() != null && r.neededBy().isBefore(LocalDate.now())) {
+			throw ApiException.badRequest("Needed by cannot be in the past.");
 		}
 		InventoryRequest q = new InventoryRequest();
 		if (r.itemId() != null) {

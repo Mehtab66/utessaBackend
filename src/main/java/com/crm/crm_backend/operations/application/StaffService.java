@@ -105,6 +105,20 @@ public class StaffService {
 		addProblem(problems, ContactChecks.fteError(r.fte(), "FTE"));
 		addProblem(problems, ContactChecks.hoursError(r.hoursPerWeek(), "Scheduled hours / week"));
 		addProblem(problems, ContactChecks.payError(r.payRate(), "Base pay / rate"));
+		addProblem(problems, ContactChecks.npiError(r.npi(), forceProvider, "NPI"));
+		addProblem(problems, ContactChecks.deaError(r.deaNumber(), false, "DEA number"));
+		if (r.termDate() != null && r.startDate() != null && !r.termDate().isAfter(r.startDate())) {
+			problems.add("Termination date must be after the start date.");
+		}
+		if (r.lastDayWorked() != null && r.termDate() != null && r.lastDayWorked().isAfter(r.termDate())) {
+			problems.add("Last day worked cannot be after the termination date.");
+		}
+		if (forceProvider && r.licenseExpiresOn() != null && r.licenseExpiresOn().isBefore(java.time.LocalDate.now())) {
+			problems.add("Primary license has expired.");
+		}
+		if (forceProvider && r.deaExpiresOn() != null && r.deaExpiresOn().isBefore(java.time.LocalDate.now())) {
+			problems.add("DEA registration has expired.");
+		}
 		if (!problems.isEmpty()) {
 			throw ApiException.badRequest(String.join(" ", problems));
 		}
