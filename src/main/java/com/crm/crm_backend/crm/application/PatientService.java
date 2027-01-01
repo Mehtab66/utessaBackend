@@ -197,6 +197,10 @@ public class PatientService {
 				skipped.add("Row " + (i + 1) + ": first name missing");
 				continue;
 			}
+			if (CrmSupport.clean(r.lastName()) == null) {
+				skipped.add("Row " + (i + 1) + ": last name missing");
+				continue;
+			}
 			if (request.skipDuplicates()) {
 				List<DuplicateMatch> dupes = findDuplicates(r.phone(), r.email(), null);
 				if (!dupes.isEmpty()) {
@@ -627,7 +631,11 @@ public class PatientService {
 	}
 
 	private void apply(Patient p, PatientRequest r) {
-		p.setFirstName(r.firstName().trim());
+		String firstName = r.firstName().trim();
+		if (!firstName.matches("^[A-Za-z]+(?:[ '\\-][A-Za-z]+)*$")) {
+			throw ApiException.badRequest("First name can only contain letters.");
+		}
+		p.setFirstName(firstName);
 		p.setLastName(CrmSupport.clean(r.lastName()));
 		p.setFullName(CrmSupport.joinName(r.firstName(), r.lastName()));
 		p.setPreferredName(CrmSupport.clean(r.preferredName()));
