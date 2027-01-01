@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -93,7 +94,7 @@ public class AlertService {
 			t.setRefKey(a.refKey());
 			repo.save(t);
 			if (email) {
-				support.email(user).ifPresent(addr -> afterCommit(() -> sendEmail(addr, a, base)));
+				support.email(user).ifPresent(addr -> afterCommit(() -> CompletableFuture.runAsync(() -> sendEmail(addr, a, base))));
 			}
 		}
 	}

@@ -375,6 +375,26 @@ public class TimesheetService {
 		if (f.mealWaived() > 0) {
 			out.add("Worked through " + count(f.mealWaived(), "meal break", "meal breaks"));
 		}
+		int zero = 0;
+		int shortShifts = 0;
+		for (DayView day : d.dayViews()) {
+			for (EntryView e : day.entries()) {
+				if (e.clockOut() == null) {
+					continue;
+				}
+				if (e.workedMinutes() <= 0) {
+					zero++;
+				} else if (e.workedMinutes() < 5) {
+					shortShifts++;
+				}
+			}
+		}
+		if (zero > 0) {
+			out.add(count(zero, "shift is", "shifts are") + " 0 minutes");
+		}
+		if (shortShifts > 0) {
+			out.add(count(shortShifts, "shift is", "shifts are") + " very short");
+		}
 		return out;
 	}
 
