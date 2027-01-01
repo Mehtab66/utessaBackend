@@ -17,6 +17,8 @@ public final class ContactChecks {
 	private static final Pattern ICD10 = Pattern.compile("^[A-TV-Z][0-9][0-9A-Z](\\.[0-9A-Z]{1,4})?$", Pattern.CASE_INSENSITIVE);
 	private static final Pattern MRN = Pattern.compile("^[A-Za-z0-9-]{1,100}$");
 	private static final Pattern WEBSITE = Pattern.compile("^(https?://)?([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/.*)?$");
+	private static final Pattern TAX_ID = Pattern.compile("^\\d{9}$");
+	private static final Pattern IPV4 = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
 	private static final Set<String> STATES = Set.of(
 			"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
 			"LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH",
@@ -142,6 +144,46 @@ public final class ContactChecks {
 			return "MRN can only contain letters, digits and dashes.";
 		}
 		return "";
+	}
+
+	public static String taxIdError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		String digits = raw.replace("-", "").replace(" ", "");
+		if (!TAX_ID.matcher(digits).matches()) {
+			return label + " must be 9 digits.";
+		}
+		return "";
+	}
+
+	public static String ipError(String value, boolean required, String label) {
+		String raw = value == null ? "" : value.trim();
+		if (raw.isEmpty()) {
+			return required ? label + " is required." : "";
+		}
+		var m = IPV4.matcher(raw);
+		if (m.matches()) {
+			for (int i = 1; i <= 4; i++) {
+				int n = Integer.parseInt(m.group(i));
+				if (n > 255) {
+					return "Enter a valid " + label.toLowerCase() + ", such as 192.168.1.10.";
+				}
+			}
+			return "";
+		}
+		if (raw.contains(":")) {
+			try {
+				java.net.InetAddress addr = java.net.InetAddress.getByName(raw);
+				if (addr instanceof java.net.Inet6Address) {
+					return "";
+				}
+			} catch (java.net.UnknownHostException ignored) {
+				// Fall through to the same message as a bad IPv4 value.
+			}
+		}
+		return "Enter a valid " + label.toLowerCase() + ", such as 192.168.1.10.";
 	}
 
 	public static String websiteError(String value, boolean required, String label) {
