@@ -253,12 +253,16 @@ public class DocumentService {
 
 	private FileResponse store(UserPrincipal principal, String space, MultipartFile file, UUID folderId, UUID vendorId,
 			UUID staffId, String category, String docType, LocalDate expiresOn, String notes, String linkRef) {
-		if (file == null || file.isEmpty()) {
+		if (file == null) {
 			throw ApiException.badRequest("Choose a file to upload.");
+		}
+		if (file.isEmpty() || file.getSize() == 0) {
+			throw ApiException.badRequest("This file is empty.");
 		}
 		if (file.getSize() > MAX_BYTES) {
 			throw ApiException.badRequest("Files can be up to 10 MB.");
 		}
+		OpsUploadChecks.requireAllowed(file);
 		OpsFile f = new OpsFile();
 		place(f, space, folderId, vendorId, staffId);
 		String name = OpsSupport.clean(file.getOriginalFilename());
