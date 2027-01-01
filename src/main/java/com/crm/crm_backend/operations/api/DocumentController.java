@@ -109,6 +109,11 @@ public class DocumentController {
 		return service.createText(principal, body);
 	}
 
+	@GetMapping("/files/{id}")
+	public FileResponse file(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return service.get(principal, id);
+	}
+
 	@PutMapping("/files/{id}")
 	public FileResponse update(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id, @Valid @RequestBody FileUpdateRequest body) {
 		return service.update(principal, id, body);

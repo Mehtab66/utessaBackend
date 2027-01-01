@@ -27,6 +27,12 @@ public class VendorService {
 	}
 
 	@Transactional(readOnly = true)
+	public VendorResponse get(UserPrincipal principal, UUID id) {
+		RoleGuard.requireOrgAccess(principal, "vendors");
+		return toResponse(require(id));
+	}
+
+	@Transactional(readOnly = true)
 	public List<VendorResponse> list(UserPrincipal principal) {
 		RoleGuard.requireOrgAccess(principal, "vendors");
 		return repository.findByOrganizationIdOrderByNameAsc(TenantContext.requireOrganizationId())
@@ -72,10 +78,19 @@ public class VendorService {
 		}
 		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.wholeNumberError(r.cancellationNoticeDays(), 0, null, "Cancellation notice"));
 		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.moneyError(r.monthlyCost(), "Monthly cost"));
+		if (r.baaSignedOn() != null && r.baaStatus() != VendorBaaStatus.SIGNED) {
+			problems.add("A BAA signed date only applies when the BAA status is Signed.");
+		}
 		if (!problems.isEmpty()) {
 			throw ApiException.badRequest(String.join(" ", problems));
 		}
-		v.setName(r.name().trim());
+		String name = r.name().trim();
+		repository.findByOrganizationIdAndNameIgnoreCase(TenantContext.requireOrganizationId(), name).ifPresent((other) -> {
+			if (v.getId() == null || !other.getId().equals(v.getId())) {
+				throw ApiException.conflict("A vendor called " + name + " already exists.");
+			}
+		});
+		v.setName(name);
 		v.setCategory(r.category().trim());
 		v.setFolder(blankToNull(r.folder() != null ? r.folder() : r.category()));
 		v.setSpecialty(blankToNull(r.specialty()));
@@ -92,12 +107,8 @@ public class VendorService {
 		v.setCancellationNoticeDays(r.cancellationNoticeDays());
 		v.setMonthlyCost(r.monthlyCost());
 		v.setPaymentTerms(blankToNull(r.paymentTerms()));
-		v.setBaaSignedOn(r.baaSignedOn());
-		if (r.baaSignedOn() != null && !r.baaSignedOn().isAfter(java.time.LocalDate.now())) {
-			v.setBaaStatus(VendorBaaStatus.SIGNED);
-		} else {
-			v.setBaaStatus(r.baaStatus() == null ? VendorBaaStatus.PENDING : r.baaStatus());
-		}
+		v.setBaaStatus(r.baaStatus() == null ? VendorBaaStatus.PENDING : r.baaStatus());
+		v.setBaaSignedOn(v.getBaaStatus() == VendorBaaStatus.SIGNED ? r.baaSignedOn() : null);
 		v.setNotes(blankToNull(r.notes()));
 		v.setActive(r.active() == null || r.active());
 		v.setDocumentsJson(r.documents() == null ? new ArrayList<>() : new ArrayList<>(r.documents()));

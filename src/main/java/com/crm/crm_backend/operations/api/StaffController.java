@@ -47,6 +47,11 @@ public class StaffController {
 		return staffService.create(principal, request, false);
 	}
 
+	@GetMapping("/{id}")
+	public StaffResponse get(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return staffService.get(principal, id, false);
+	}
+
 	@PutMapping("/{id}")
 	public StaffResponse update(
 			@AuthenticationPrincipal UserPrincipal principal,

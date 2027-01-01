@@ -78,7 +78,7 @@ public final class StaffDtos {
 			@Size(max = 80) String separationType,
 			@Size(max = 80) String rehireEligibility,
 			String separationNotes,
-			String notes,
+			@Size(max = 4000, message = "Notes can be up to 4000 characters.") String notes,
 			List<Map<String, Object>> credentials
 	) {
 	}
@@ -155,5 +155,8 @@ public final class StaffDtos {
 	}
 
 	public record CredentialChangeResponse(UUID id, String field, String oldValue, String newValue, String changedBy, Instant createdAt) {
+	}
+
+	public record InactiveImpact(long bookedVisits, long enrollments) {
 	}
 }

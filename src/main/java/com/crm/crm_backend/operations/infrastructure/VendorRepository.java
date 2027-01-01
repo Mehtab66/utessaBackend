@@ -18,4 +18,10 @@ public interface VendorRepository extends JpaRepository<Vendor, UUID> {
 	long countByOrganizationIdAndActiveTrue(UUID organizationId);
 
 	long countByOrganizationIdAndBaaStatusIn(UUID organizationId, List<VendorBaaStatus> statuses);
+
+	long countByOrganizationIdAndActiveTrueAndBaaStatusIn(UUID organizationId, List<VendorBaaStatus> statuses);
+
+	Optional<Vendor> findByOrganizationIdAndNameIgnoreCase(UUID organizationId, String name);
+
+	List<Vendor> findByOrganizationIdAndSpecialtyIgnoreCase(UUID organizationId, String specialty);
 }

@@ -44,7 +44,7 @@ import com.crm.crm_backend.shared.security.UserPrincipal;
 @Service
 public class ComplianceService {
 
-	static final int DUE_WINDOW_DAYS = 90;
+	static final int DUE_WINDOW_DAYS = 60;
 	/** It comes back every 120 days, so 90 days would show it as due almost always. */
 	private static final int CAQH_WINDOW_DAYS = 30;
 	public static final String CAQH_ATTESTATION = "CAQH attestation";
@@ -344,9 +344,6 @@ public class ComplianceService {
 				} else if (t.flag("Privileges", label, p.getReappointDue())) {
 					privilegesReady++;
 				}
-				if (p.getOppeDue() != null) {
-					t.flag("Privileges", fac + " OPPE review", p.getOppeDue());
-				}
 			} else if ("Denied".equals(p.getStatus())) {
 				privilegesCounted++;
 				t.list("Privileges", fac + ": privileges denied", "ACTION", null);
@@ -355,6 +352,9 @@ public class ComplianceService {
 			}
 			if (p.getFppeDue() != null && "In progress".equals(p.getFppeStatus())) {
 				t.flag("Privileges", fac + " FPPE", p.getFppeDue());
+			}
+			if (p.getOppeDue() != null) {
+				t.flag("Privileges", fac + " OPPE review", p.getOppeDue());
 			}
 		}
 

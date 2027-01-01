@@ -22,6 +22,10 @@ public interface StaffMemberRepository extends JpaRepository<StaffMember, UUID> 
 
 	Optional<StaffMember> findByOrganizationIdAndUserId(UUID organizationId, UUID userId);
 
+	Optional<StaffMember> findByOrganizationIdAndNpi(UUID organizationId, String npi);
+
+	Optional<StaffMember> findByOrganizationIdAndEmailIgnoreCase(UUID organizationId, String email);
+
 	List<StaffMember> findByOrganizationIdAndUserIdIsNotNull(UUID organizationId);
 
 	long countByOrganizationIdAndProvider(UUID organizationId, boolean provider);
@@ -35,7 +39,17 @@ public interface StaffMemberRepository extends JpaRepository<StaffMember, UUID> 
 			where s.organizationId = :orgId
 			  and s.provider = true
 			  and s.licenseExpiresOn is not null
+			  and s.licenseExpiresOn >= :today
 			  and s.licenseExpiresOn <= :until
 			""")
-	long countExpiringLicenses(@Param("orgId") UUID orgId, @Param("until") LocalDate until);
+	long countExpiringLicenses(@Param("orgId") UUID orgId, @Param("today") LocalDate today, @Param("until") LocalDate until);
+
+	@Query("""
+			select count(s) from StaffMember s
+			where s.organizationId = :orgId
+			  and s.provider = true
+			  and s.licenseExpiresOn is not null
+			  and s.licenseExpiresOn < :today
+			""")
+	long countExpiredLicenses(@Param("orgId") UUID orgId, @Param("today") LocalDate today);
 }

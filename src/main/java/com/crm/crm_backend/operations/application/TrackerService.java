@@ -32,12 +32,15 @@ public class TrackerService {
 	private final OpsDefaultsService defaults;
 	private final TrackerTabRepository tabRepository;
 	private final TrackerRowRepository rowRepository;
+	private final CredentialHistory history;
 
-	public TrackerService(OpsSupport ops, OpsDefaultsService defaults, TrackerTabRepository tabRepository, TrackerRowRepository rowRepository) {
+	public TrackerService(OpsSupport ops, OpsDefaultsService defaults, TrackerTabRepository tabRepository, TrackerRowRepository rowRepository,
+			CredentialHistory history) {
 		this.ops = ops;
 		this.defaults = defaults;
 		this.tabRepository = tabRepository;
 		this.rowRepository = rowRepository;
+		this.history = history;
 	}
 
 	@Transactional
@@ -56,8 +59,14 @@ public class TrackerService {
 		if (id != null && !t.getScope().equals(s)) {
 			throw ApiException.badRequest("A tracker cannot move between providers and staff.");
 		}
+		String name = r.name().trim();
+		boolean duplicate = tabRepository.findByOrganizationIdAndScopeOrderBySortOrderAscNameAsc(ops.orgId(), s).stream()
+				.anyMatch(other -> other.getName() != null && other.getName().equalsIgnoreCase(name) && (id == null || !other.getId().equals(id)));
+		if (duplicate) {
+			throw ApiException.conflict("A tracker called " + name + " already exists.");
+		}
 		t.setScope(s);
-		t.setName(r.name().trim());
+		t.setName(name);
 		t.setGroupName(OpsSupport.clean(r.groupName()));
 		t.setDescription(OpsSupport.clean(r.description()));
 		List<Map<String, Object>> fields = r.fields() == null ? new ArrayList<>() : new ArrayList<>(r.fields());
@@ -123,17 +132,57 @@ public class TrackerService {
 		if ("cme".equalsIgnoreCase(t.getCode())) {
 			checkCme(vals);
 		}
+		checkTrackerDates(t, vals);
+		StaffMember person = ops.staff(r.staffId());
+		boolean created = id == null;
 		row.setTabId(t.getId());
 		row.setStaffId(r.staffId());
 		row.setVals(vals);
-		return toRow(rowRepository.save(row));
+		TrackerRow saved = rowRepository.save(row);
+		history.record(person, t.getName(), created ? null : "updated", created ? "added" : "changed", ops.actorName(principal));
+		return toRow(saved);
 	}
 
 	@Transactional
 	public void deleteRow(UserPrincipal principal, UUID id) {
 		TrackerRow row = rowRepository.findByIdAndOrganizationId(id, ops.orgId()).orElseThrow(() -> ApiException.notFound("Row not found."));
-		requireScope(principal, requireTab(row.getTabId()).getScope());
+		TrackerTab t = requireTab(row.getTabId());
+		requireScope(principal, t.getScope());
+		history.record(ops.staff(row.getStaffId()), t.getName(), "removed", null, ops.actorName(principal));
 		rowRepository.delete(row);
+	}
+
+	private static void checkTrackerDates(TrackerTab t, Map<String, Object> vals) {
+		Object grad = vals.get("grad");
+		if (grad != null && !String.valueOf(grad).isBlank()) {
+			rejectDate(ContactChecks.notFutureDateError(parseDay(grad, "Graduation date"), "Graduation date"));
+		}
+		if ("seval".equalsIgnoreCase(t.getCode())) {
+			LocalDate on = parseDay(vals.get("on"), "Review date");
+			rejectDate(ContactChecks.notFutureDateError(on, "Review date"));
+			LocalDate next = parseDay(vals.get("next"), "Next review due");
+			if (on != null && next != null && !next.isAfter(on)) {
+				throw ApiException.badRequest("Next review must be after the review date.");
+			}
+		}
+	}
+
+	private static LocalDate parseDay(Object v, String label) {
+		if (v == null || String.valueOf(v).isBlank()) {
+			return null;
+		}
+		try {
+			String raw = String.valueOf(v).trim();
+			return LocalDate.parse(raw.substring(0, Math.min(10, raw.length())));
+		} catch (RuntimeException ex) {
+			throw ApiException.badRequest(label + " is not a valid date.");
+		}
+	}
+
+	private static void rejectDate(String error) {
+		if (error != null && !error.isEmpty()) {
+			throw ApiException.badRequest(error);
+		}
 	}
 
 	private static void checkCme(Map<String, Object> vals) {

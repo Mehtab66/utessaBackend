@@ -31,6 +31,7 @@ import com.crm.crm_backend.operations.infrastructure.OpsFolderRepository;
 import com.crm.crm_backend.operations.infrastructure.VendorRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 
 /**
  * Folders and files for the document vault (staff and provider documents), vendor file cabinets,
@@ -130,11 +131,14 @@ public class DocumentService {
 		if (parent != null && (!parent.getSpace().equals(space) || !Objects.equals(parent.getVendorId(), "VENDOR".equals(space) ? r.vendorId() : null))) {
 			throw ApiException.badRequest("The parent folder is somewhere else.");
 		}
+		UUID vendorId = "VENDOR".equals(space) ? r.vendorId() : null;
+		String folderName = checkedName(r.name());
+		refuseDuplicateFolder(space, vendorId, parent == null ? null : parent.getId(), folderName, null);
 		OpsFolder f = new OpsFolder();
 		f.setSpace(space);
-		f.setVendorId("VENDOR".equals(space) ? r.vendorId() : null);
+		f.setVendorId(vendorId);
 		f.setParentId(parent == null ? null : parent.getId());
-		f.setName(r.name().trim());
+		f.setName(folderName);
 		f.setSortOrder(1000);
 		return toFolder(folderRepository.save(f));
 	}
@@ -143,11 +147,11 @@ public class DocumentService {
 	public FolderResponse updateFolder(UserPrincipal principal, UUID id, FolderUpdateRequest r) {
 		OpsFolder f = requireFolder(id);
 		requireWrite(principal, f.getSpace());
-		if (OpsSupport.clean(r.name()) != null) {
+		if (r.name() != null) {
 			if (f.isLocked()) {
 				throw ApiException.badRequest("This folder is built in and cannot be renamed.");
 			}
-			f.setName(r.name().trim());
+			f.setName(checkedName(r.name()));
 		}
 		if (Boolean.TRUE.equals(r.moveToTop())) {
 			f.setParentId(null);
@@ -164,7 +168,20 @@ public class DocumentService {
 			}
 			f.setParentId(target.getId());
 		}
+		refuseDuplicateFolder(f.getSpace(), f.getVendorId(), f.getParentId(), f.getName(), f.getId());
 		return toFolder(folderRepository.save(f));
+	}
+
+	private void refuseDuplicateFolder(String space, UUID vendorId, UUID parentId, String name, UUID exceptId) {
+		List<OpsFolder> siblings = vendorId == null
+				? folderRepository.findByOrganizationIdAndSpaceAndVendorIdIsNullOrderBySortOrderAscNameAsc(ops.orgId(), space)
+				: folderRepository.findByOrganizationIdAndSpaceAndVendorIdOrderBySortOrderAscNameAsc(ops.orgId(), space, vendorId);
+		boolean taken = siblings.stream().anyMatch(other -> Objects.equals(other.getParentId(), parentId)
+				&& other.getName().equalsIgnoreCase(name)
+				&& (exceptId == null || !other.getId().equals(exceptId)));
+		if (taken) {
+			throw ApiException.conflict("A folder with this name already exists.");
+		}
 	}
 
 	@Transactional
@@ -262,11 +279,28 @@ public class DocumentService {
 		if (file.getSize() > MAX_BYTES) {
 			throw ApiException.badRequest("Files can be up to 10 MB.");
 		}
-		OpsUploadChecks.requireAllowed(file);
+		boolean invoiceFolder = false;
+		if (folderId != null) {
+			OpsFolder folder = requireFolder(folderId);
+			invoiceFolder = "Invoices".equalsIgnoreCase(folder.getName());
+		}
+		if (invoiceFolder) {
+			OpsUploadChecks.requireInvoice(file);
+		} else {
+			OpsUploadChecks.requireAllowed(file);
+		}
+		String expiryErr = ContactChecks.expiryDateError(expiresOn, "Expiry date");
+		if (!expiryErr.isEmpty()) {
+			throw ApiException.badRequest(expiryErr);
+		}
 		OpsFile f = new OpsFile();
 		place(f, space, folderId, vendorId, staffId);
 		String name = OpsSupport.clean(file.getOriginalFilename());
-		f.setName(name == null ? "document" : name.replaceAll("[\\\\/]", "_"));
+		name = name == null ? "document" : name.replaceAll("[\\\\/]", "_");
+		if (name.length() > 150) {
+			throw ApiException.badRequest("File name can be up to 150 characters.");
+		}
+		f.setName(name);
 		f.setContentType(OpsSupport.clean(file.getContentType()) == null ? "application/octet-stream" : file.getContentType());
 		f.setSizeBytes(file.getSize());
 		f.setCategory(OpsSupport.clean(category));
@@ -293,7 +327,7 @@ public class DocumentService {
 		requireWrite(principal, space);
 		OpsFile f = new OpsFile();
 		place(f, space, r.folderId(), r.vendorId(), null);
-		f.setName(r.name().trim());
+		f.setName(checkedName(r.name()));
 		f.setContentType("text/plain");
 		f.setBodyText(r.text());
 		f.setSizeBytes((long) r.text().getBytes(StandardCharsets.UTF_8).length);
@@ -315,8 +349,8 @@ public class DocumentService {
 			}
 			f.setFolderId(folder.getId());
 		}
-		if (OpsSupport.clean(r.name()) != null) {
-			f.setName(r.name().trim());
+		if (r.name() != null) {
+			f.setName(checkedName(r.name()));
 		}
 		if (r.category() != null) {
 			f.setCategory(OpsSupport.clean(r.category()));
@@ -327,6 +361,10 @@ public class DocumentService {
 		if (Boolean.TRUE.equals(r.clearExpiry())) {
 			f.setExpiresOn(null);
 		} else if (r.expiresOn() != null) {
+			String expiryErr = ContactChecks.expiryDateError(r.expiresOn(), "Expiry date");
+			if (!expiryErr.isEmpty()) {
+				throw ApiException.badRequest(expiryErr);
+			}
 			f.setExpiresOn(r.expiresOn());
 		}
 		if (r.notes() != null) {
@@ -346,6 +384,13 @@ public class DocumentService {
 			f.setSizeBytes((long) r.text().getBytes(StandardCharsets.UTF_8).length);
 		}
 		return toFile(fileRepository.save(f));
+	}
+
+	@Transactional(readOnly = true)
+	public FileResponse get(UserPrincipal principal, UUID id) {
+		OpsFile f = requireFile(id);
+		requireRead(principal, f.getSpace());
+		return toFile(f);
 	}
 
 	@Transactional
@@ -414,6 +459,18 @@ public class DocumentService {
 			}
 			f.setFolderId(folder.getId());
 		}
+	}
+
+	/** File and folder names cannot be empty or use characters that break a download. */
+	static String checkedName(String name) {
+		String n = name == null ? "" : name.trim();
+		if (n.isEmpty()) {
+			throw ApiException.badRequest("Enter a name.");
+		}
+		if (n.chars().anyMatch(c -> c < 32) || n.matches(".*[\\\\/:*?\"<>|].*")) {
+			throw ApiException.badRequest("A name cannot contain \\ / : * ? \" < > |");
+		}
+		return n;
 	}
 
 	private static String space(String space) {

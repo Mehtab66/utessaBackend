@@ -139,7 +139,7 @@ public class ApplicationFileController {
 
 	@PutMapping({ ME + "/locations", FILE + "/locations" })
 	public View chooseLocations(@AuthenticationPrincipal UserPrincipal p, @PathVariable(required = false) UUID staffId, @RequestBody LocationsRequest body) {
-		file.locations(whose(p, staffId), body);
+		file.locations(whose(p, staffId), body, ops.actorName(p));
 		return view(p, staffId);
 	}
 
@@ -157,25 +157,25 @@ public class ApplicationFileController {
 
 	@DeleteMapping({ ME + "/entries/{id}", FILE + "/entries/{id}" })
 	public View deleteEntry(@AuthenticationPrincipal UserPrincipal p, @PathVariable(required = false) UUID staffId, @PathVariable UUID id) {
-		file.deleteEntry(whose(p, staffId), id);
+		file.deleteEntry(whose(p, staffId), id, ops.actorName(p));
 		return view(p, staffId);
 	}
 
 	@PostMapping({ ME + "/records", FILE + "/records" })
 	public View addRecord(@AuthenticationPrincipal UserPrincipal p, @PathVariable(required = false) UUID staffId, @RequestBody RowRequest body) {
-		file.row(whose(p, staffId), null, body);
+		file.row(whose(p, staffId), null, body, ops.actorName(p));
 		return view(p, staffId);
 	}
 
 	@PutMapping({ ME + "/records/{id}", FILE + "/records/{id}" })
 	public View updateRecord(@AuthenticationPrincipal UserPrincipal p, @PathVariable(required = false) UUID staffId, @PathVariable UUID id, @RequestBody RowRequest body) {
-		file.row(whose(p, staffId), id, body);
+		file.row(whose(p, staffId), id, body, ops.actorName(p));
 		return view(p, staffId);
 	}
 
 	@DeleteMapping({ ME + "/records/{id}", FILE + "/records/{id}" })
 	public View deleteRecord(@AuthenticationPrincipal UserPrincipal p, @PathVariable(required = false) UUID staffId, @PathVariable UUID id) {
-		file.deleteRow(whose(p, staffId), id);
+		file.deleteRow(whose(p, staffId), id, ops.actorName(p));
 		return view(p, staffId);
 	}
 

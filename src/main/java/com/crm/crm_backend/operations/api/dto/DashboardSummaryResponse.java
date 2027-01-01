@@ -12,6 +12,7 @@ public record DashboardSummaryResponse(
 		Long providerCount,
 		Long staffOnboarding,
 		Long expiringLicenses,
+		Long expiredLicenses,
 		Long vendorsNeedingBaa,
 		Long inventoryItems,
 		Long inventoryLowStock,

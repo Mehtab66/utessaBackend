@@ -84,6 +84,17 @@ public class CredentialHistory {
 		}
 	}
 
+	void record(StaffMember m, String field, String oldValue, String newValue, String by) {
+		CredentialChange c = new CredentialChange();
+		c.setOrganizationId(m.getOrganizationId());
+		c.setStaffId(m.getId());
+		c.setField(field == null ? "Change" : field.length() > 200 ? field.substring(0, 200) : field);
+		c.setOldValue(oldValue);
+		c.setNewValue(newValue);
+		c.setChangedBy(by);
+		changes.save(c);
+	}
+
 	List<CredentialChangeResponse> of(UUID org, UUID staffId) {
 		return changes.findByOrganizationIdAndStaffIdOrderByCreatedAtDesc(org, staffId).stream()
 				.map(c -> new CredentialChangeResponse(c.getId(), c.getField(), c.getOldValue(), c.getNewValue(), c.getChangedBy(), c.getCreatedAt())).toList();

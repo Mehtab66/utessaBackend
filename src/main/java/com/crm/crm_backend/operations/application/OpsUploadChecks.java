@@ -14,14 +14,27 @@ final class OpsUploadChecks {
 	private static final Set<String> ALLOWED_EXT = Set.of(
 			"pdf", "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff",
 			"doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "odt", "ods", "odp");
+	private static final Set<String> INVOICE_EXT = Set.of("pdf", "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff");
 
 	private OpsUploadChecks() {
 	}
 
 	static void requireAllowed(MultipartFile file) {
+		requireAllowed(file, false);
+	}
+
+	static void requireInvoice(MultipartFile file) {
+		requireAllowed(file, true);
+	}
+
+	static void requireAllowed(MultipartFile file, boolean invoice) {
 		String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
 		String ext = extension(name);
-		if (!ALLOWED_EXT.contains(ext)) {
+		if (invoice) {
+			if (!INVOICE_EXT.contains(ext)) {
+				throw ApiException.badRequest("Upload a PDF or image of the invoice.");
+			}
+		} else if (!ALLOWED_EXT.contains(ext)) {
 			throw ApiException.badRequest("Upload a PDF, image, or office file.");
 		}
 		byte[] data;

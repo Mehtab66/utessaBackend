@@ -46,6 +46,11 @@ public class VendorController {
 		return vendorService.create(principal, request);
 	}
 
+	@GetMapping("/{id}")
+	public VendorResponse get(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return vendorService.get(principal, id);
+	}
+
 	@PutMapping("/{id}")
 	public VendorResponse update(
 			@AuthenticationPrincipal UserPrincipal principal,

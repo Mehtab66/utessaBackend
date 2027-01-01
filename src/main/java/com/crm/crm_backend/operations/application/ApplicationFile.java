@@ -39,6 +39,7 @@ import com.crm.crm_backend.operations.infrastructure.TrackerTabRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -109,7 +110,7 @@ public class ApplicationFile {
 			text("email", "Work email", 255, StaffMember::getEmail, StaffMember::setEmail),
 			text("npi", "NPI", 20, StaffMember::getNpi, (m, v) -> {
 				if (!InsuranceService.validNpi(v)) {
-					throw ApiException.badRequest("This NPI is not valid. Check the number.");
+					throw ApiException.badRequest("The NPI is not valid.");
 				}
 				m.setNpi(v);
 			}),
@@ -496,6 +497,13 @@ public class ApplicationFile {
 			if (!blank(b.get().apply(m))) {
 				throw ApiException.conflict(b.label() + " is already on file. To correct it, ask the person who manages credentialing.");
 			}
+			if ("npi".equals(b.key())) {
+				staff.findByOrganizationIdAndNpi(m.getOrganizationId(), v).ifPresent((other) -> {
+					if (!other.getId().equals(m.getId())) {
+						throw ApiException.badRequest("This NPI is already registered.");
+					}
+				});
+			}
 			b.set().accept(m, v);
 			added.add(b.label());
 		}
@@ -518,6 +526,7 @@ public class ApplicationFile {
 				INSERT INTO ops_application_entries (id, organization_id, staff_id, kind, vals, updated_by) VALUES (?, ?, ?, 'DETAILS', ?::jsonb, ?)
 				ON CONFLICT (staff_id) WHERE kind = 'DETAILS' DO UPDATE SET vals = EXCLUDED.vals, updated_by = EXCLUDED.updated_by, updated_at = NOW()
 				""", UUID.randomUUID(), m.getOrganizationId(), m.getId(), write(vals), by);
+		history.record(m, "Application details", null, "updated", by);
 	}
 
 	/** Adds or changes a job, an explanation of a gap or a reference. */
@@ -543,6 +552,8 @@ public class ApplicationFile {
 				if (!vals.containsKey("phone") && !vals.containsKey("email")) {
 					throw ApiException.badRequest("Enter a phone number or an email address.");
 				}
+				reject(ContactChecks.emailError(str(vals.get("email")), false, "Email"));
+				reject(ContactChecks.phoneError(str(vals.get("phone")), false, "Phone", false));
 			}
 		}
 		if (id != null) {
@@ -550,6 +561,7 @@ public class ApplicationFile {
 					write(vals), by, id, m.getId(), m.getOrganizationId(), r.kind()) == 0) {
 				throw ApiException.notFound("This record no longer exists.");
 			}
+			history.record(m, r.kind(), "updated", summary(vals), by);
 			return;
 		}
 		Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM ops_application_entries WHERE staff_id = ? AND kind = ?", Integer.class, m.getId(), r.kind());
@@ -558,17 +570,19 @@ public class ApplicationFile {
 		}
 		jdbc.update("INSERT INTO ops_application_entries (id, organization_id, staff_id, kind, vals, updated_by) VALUES (?, ?, ?, ?, ?::jsonb, ?)",
 				UUID.randomUUID(), m.getOrganizationId(), m.getId(), r.kind(), write(vals), by);
+		history.record(m, r.kind(), null, summary(vals), by);
 	}
 
 	@Transactional
-	public void deleteEntry(StaffMember m, UUID id) {
+	public void deleteEntry(StaffMember m, UUID id, String by) {
 		if (jdbc.update("DELETE FROM ops_application_entries WHERE id = ? AND staff_id = ? AND organization_id = ? AND kind <> 'DETAILS'", id, m.getId(), m.getOrganizationId()) == 0) {
 			throw ApiException.notFound("This record no longer exists.");
 		}
+		history.record(m, "Application record", "removed", null, by);
 	}
 
 	@Transactional
-	public void locations(StaffMember m, LocationsRequest r) {
+	public void locations(StaffMember m, LocationsRequest r, String by) {
 		Set<UUID> ids = new HashSet<>(r.ids() == null ? List.of() : r.ids());
 		ids.remove(null);
 		Set<UUID> before = new HashSet<>(jdbc.queryForList("SELECT location_id FROM ops_provider_locations WHERE staff_id = ?", UUID.class, m.getId()));
@@ -582,11 +596,12 @@ public class ApplicationFile {
 		}
 		jdbc.update("DELETE FROM ops_provider_locations WHERE staff_id = ?", m.getId());
 		ids.forEach(id -> jdbc.update("INSERT INTO ops_provider_locations (staff_id, location_id, organization_id, is_primary) VALUES (?, ?, ?, ?)", m.getId(), id, m.getOrganizationId(), id.equals(primary)));
+		history.record(m, "Practice locations", before.isEmpty() ? null : before.size() + " locations", ids.size() + " locations", by);
 	}
 
 	/** Education, training and malpractice policies stay in the trackers. The provider can add to them, but not change a verified one. */
 	@Transactional
-	public void row(StaffMember m, UUID id, RowRequest r) {
+	public void row(StaffMember m, UUID id, RowRequest r, String by) {
 		TrackerTab t = tabs(m.getOrganizationId()).values().stream().filter(x -> x.getId().equals(r.tabId()) && TABS.contains(x.getCode())).findFirst()
 				.orElseThrow(() -> ApiException.notFound("This list no longer exists."));
 		TrackerRow row = id == null ? new TrackerRow() : ownRow(m, id);
@@ -612,7 +627,10 @@ public class ApplicationFile {
 				throw ApiException.badRequest(f.get("label") + " is too long.");
 			}
 			if ("date".equals(f.get("type")) || "expiry".equals(f.get("type"))) {
-				day(v.toString(), String.valueOf(f.get("label")));
+				LocalDate parsed = day(v.toString(), String.valueOf(f.get("label")));
+				if ("grad".equals(key)) {
+					reject(ContactChecks.notFutureDateError(parsed, "Graduation date"));
+				}
 			}
 			vals.put(key, v instanceof Number || v instanceof Boolean ? v : v.toString().trim());
 		}
@@ -620,15 +638,31 @@ public class ApplicationFile {
 		row.setStaffId(m.getId());
 		row.setVals(vals);
 		rows.save(row);
+		history.record(m, t.getName(), id == null ? null : "updated", id == null ? "added" : "changed", by);
 	}
 
 	@Transactional
-	public void deleteRow(StaffMember m, UUID id) {
+	public void deleteRow(StaffMember m, UUID id, String by) {
 		TrackerRow row = ownRow(m, id);
 		if (tabs(m.getOrganizationId()).values().stream().noneMatch(t -> t.getId().equals(row.getTabId()) && TABS.contains(t.getCode()))) {
 			throw ApiException.notFound("This record no longer exists.");
 		}
 		rows.delete(row);
+		history.record(m, "Application record", "removed", null, by);
+	}
+
+	private static void reject(String error) {
+		if (error != null && !error.isEmpty()) {
+			throw ApiException.badRequest(error);
+		}
+	}
+
+	private static String str(Object v) {
+		return v == null ? "" : v.toString();
+	}
+
+	private static String summary(Map<String, Object> vals) {
+		return vals.values().stream().filter(v -> v != null && !v.toString().isBlank()).map(Object::toString).findFirst().orElse("saved");
 	}
 
 	private TrackerRow ownRow(StaffMember m, UUID id) {

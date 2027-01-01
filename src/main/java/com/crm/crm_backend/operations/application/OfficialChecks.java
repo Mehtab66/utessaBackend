@@ -63,7 +63,7 @@ public class OfficialChecks {
 			Instant firstSeenAt) {
 	}
 
-	public record PersonChecks(UUID staffId, String name, boolean provider, String jobTitle, String npi, List<Check> latest, List<Finding> findings) {
+	public record PersonChecks(UUID staffId, String name, boolean provider, String jobTitle, String department, String npi, List<Check> latest, List<Finding> findings) {
 	}
 
 	public record Overview(List<ListStatus> lists, List<PersonChecks> people) {
@@ -378,7 +378,7 @@ public class OfficialChecks {
 		Map<UUID, Map<String, Check>> last = latest(org);
 		Map<UUID, List<Finding>> open = problems(org);
 		return new Overview(lists.status(), working(org).stream().filter(m -> ops.has(principal, permission(m)))
-				.map(m -> new PersonChecks(m.getId(), OpsSupport.displayName(m), m.isProvider(), m.getJobTitle(), m.getNpi(),
+				.map(m -> new PersonChecks(m.getId(), OpsSupport.displayName(m), m.isProvider(), m.getJobTitle(), m.getDepartment(), m.getNpi(),
 						List.copyOf(last.getOrDefault(m.getId(), Map.of()).values()), open.getOrDefault(m.getId(), List.of()))).toList());
 	}
 

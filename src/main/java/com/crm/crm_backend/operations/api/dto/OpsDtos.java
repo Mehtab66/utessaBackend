@@ -185,11 +185,11 @@ public final class OpsDtos {
 			@NotBlank @Size(max = 20) String space,
 			UUID vendorId,
 			UUID parentId,
-			@NotBlank @Size(max = 150) String name
+			@NotBlank @Size(max = 150, message = "Folder name can be up to 150 characters.") String name
 	) {
 	}
 
-	public record FolderUpdateRequest(@Size(max = 150) String name, UUID parentId, Boolean moveToTop) {
+	public record FolderUpdateRequest(@Size(max = 150, message = "Folder name can be up to 150 characters.") String name, UUID parentId, Boolean moveToTop) {
 	}
 
 	public record FolderResponse(UUID id, String space, UUID vendorId, UUID parentId, String name, boolean locked) {

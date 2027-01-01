@@ -70,12 +70,27 @@ public class InventoryService {
 		return itemRepository.findByOrganizationIdOrderByNameAsc(ops.orgId()).stream().map(this::toItem).toList();
 	}
 
+	@Transactional(readOnly = true)
+	public ItemResponse item(UserPrincipal principal, UUID id) {
+		ops.require(principal, "inventory");
+		return toItem(requireItem(id));
+	}
+
 	@Transactional
 	public ItemResponse saveItem(UserPrincipal principal, UUID id, ItemRequest r) {
 		ops.require(principal, OpsSupport.VENDORS);
 		InventoryItem i = id == null ? new InventoryItem() : requireItem(id);
-		i.setName(r.name().trim());
-		i.setSku(OpsSupport.clean(r.sku()));
+		String itemName = r.name().trim();
+		String sku = OpsSupport.clean(r.sku());
+		boolean duplicateItem = itemRepository.findByOrganizationIdOrderByNameAsc(ops.orgId()).stream()
+				.anyMatch(other -> (id == null || !other.getId().equals(id))
+						&& ((other.getName() != null && other.getName().equalsIgnoreCase(itemName))
+						|| (sku != null && other.getSku() != null && other.getSku().equalsIgnoreCase(sku))));
+		if (duplicateItem) {
+			throw ApiException.conflict("A supply with this name or SKU already exists.");
+		}
+		i.setName(itemName);
+		i.setSku(sku);
 		i.setManufacturer(OpsSupport.clean(r.manufacturer()));
 		i.setVendorName(OpsSupport.clean(r.vendorName()));
 		i.setCategory(OpsSupport.clean(r.category()));
@@ -146,7 +161,13 @@ public class InventoryService {
 		if (!ipErr.isEmpty()) {
 			throw ApiException.badRequest(ipErr);
 		}
-		a.setTag(OpsSupport.clean(r.tag()) != null ? r.tag().trim() : id == null ? "AST-" + (1001 + assetRepository.countByOrganizationId(ops.orgId())) : a.getTag());
+		String tag = OpsSupport.clean(r.tag()) != null ? r.tag().trim() : id == null ? "AST-" + (1001 + assetRepository.countByOrganizationId(ops.orgId())) : a.getTag();
+		boolean duplicateTag = tag != null && assetRepository.findByOrganizationIdOrderByAssetTypeAscNameAsc(ops.orgId()).stream()
+				.anyMatch(other -> other.getTag() != null && other.getTag().equalsIgnoreCase(tag) && (id == null || !other.getId().equals(id)));
+		if (duplicateTag) {
+			throw ApiException.conflict("This asset tag is already used.");
+		}
+		a.setTag(tag);
 		a.setAssetType(r.assetType().trim());
 		a.setName(r.name().trim());
 		a.setManufacturer(OpsSupport.clean(r.manufacturer()));
@@ -284,6 +305,9 @@ public class InventoryService {
 		if ("Received".equals(q.getStatus()) || "Cancelled".equals(q.getStatus()) || "Denied".equals(q.getStatus())) {
 			throw ApiException.badRequest("This request is closed.");
 		}
+		if ("Denied".equals(status) && OpsSupport.clean(r.note()) == null) {
+			throw ApiException.badRequest("Enter a reason for denying this request.");
+		}
 		String who = ops.actorName(principal);
 		List<Map<String, Object>> entries = OpsSupport.copy(q.getLog());
 		switch (status) {
@@ -291,6 +315,14 @@ public class InventoryService {
 			case "Denied" -> entries.add(log("Denied by " + who + (OpsSupport.clean(r.note()) == null ? "" : ": " + r.note().trim())));
 			case "Cancelled" -> entries.add(log("Cancelled by " + who));
 			case "Ordered" -> {
+				String costErr = ContactChecks.moneyError(r.unitCost(), "Unit cost");
+				if (!costErr.isEmpty()) {
+					throw ApiException.badRequest(costErr);
+				}
+				String etaErr = ContactChecks.notPastDateError(r.eta(), "Expected date");
+				if (!etaErr.isEmpty()) {
+					throw ApiException.badRequest(etaErr);
+				}
 				q.setPoNumber(OpsSupport.clean(r.poNumber()));
 				q.setVendorName(OpsSupport.clean(r.vendorName()) != null ? r.vendorName().trim() : q.getVendorName());
 				q.setEta(r.eta());
@@ -298,7 +330,14 @@ public class InventoryService {
 				entries.add(log("Ordered" + (q.getVendorName() == null ? "" : " from " + q.getVendorName()) + (q.getPoNumber() == null ? "" : ", " + q.getPoNumber()) + " by " + who));
 			}
 			case "Received" -> {
-				int received = r.receivedQty() == null ? q.getQty() : Math.max(0, r.receivedQty());
+				int received = r.receivedQty() == null ? q.getQty() : r.receivedQty();
+				if (received < 1) {
+					throw ApiException.badRequest("Quantity received must be at least 1.");
+				}
+				String receiveCost = ContactChecks.moneyError(r.unitCost(), "Unit cost");
+				if (!receiveCost.isEmpty()) {
+					throw ApiException.badRequest(receiveCost);
+				}
 				if (q.getItemId() != null) {
 					itemRepository.findByIdAndOrganizationId(q.getItemId(), ops.orgId()).ifPresent(item -> {
 						item.setQty(item.getQty() + received);

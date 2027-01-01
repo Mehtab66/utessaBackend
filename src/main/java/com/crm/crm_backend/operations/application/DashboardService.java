@@ -94,10 +94,11 @@ public class DashboardService {
 				? leadRepository.countByOrganizationIdAndLifecycleStageAndLeadStatusIn(orgId, Lifecycle.LEAD, waiting)
 				: null;
 		Long providers = seesProviders ? staffRepository.countByOrganizationIdAndProvider(orgId, true) : null;
-		Long expiring = seesProviders ? staffRepository.countExpiringLicenses(orgId, LocalDate.now().plusDays(60)) : null;
+		Long expiring = seesProviders ? staffRepository.countExpiringLicenses(orgId, LocalDate.now(), LocalDate.now().plusDays(60)) : null;
+		Long expired = seesProviders ? staffRepository.countExpiredLicenses(orgId, LocalDate.now()) : null;
 		Long onboarding = seesStaff ? staffRepository.countByOrganizationIdAndProviderAndStatus(orgId, false, EmploymentStatus.ONBOARDING) : null;
 		Long baaGaps = seesVendors
-				? vendorRepository.countByOrganizationIdAndBaaStatusIn(orgId, List.of(VendorBaaStatus.PENDING, VendorBaaStatus.MISSING))
+				? vendorRepository.countByOrganizationIdAndActiveTrueAndBaaStatusIn(orgId, List.of(VendorBaaStatus.PENDING, VendorBaaStatus.MISSING))
 				: null;
 
 		Long itemCount = null;
@@ -129,8 +130,12 @@ public class DashboardService {
 			attention.add(new AttentionItem(plural(visitsWaiting, "booked visit") + (visitsWaiting == 1 ? " waits" : " wait") + " for a payer approval",
 					"Insurance credentialing · Start with " + waitingVisits.start(), "amber", "ops"));
 		}
+		if (expired != null && expired > 0) {
+			attention.add(new AttentionItem(plural(expired, "provider license") + " expired",
+					"Credentials", "red", "ops"));
+		}
 		if (expiring != null && expiring > 0) {
-			attention.add(new AttentionItem(plural(expiring, "provider license") + " expire within 60 days",
+			attention.add(new AttentionItem(plural(expiring, "provider license") + " due in 60 days",
 					"Credentials", "red", "ops"));
 		}
 		if (baaGaps != null && baaGaps > 0) {
@@ -160,7 +165,7 @@ public class DashboardService {
 			attention.add(new AttentionItem("You're caught up", "No urgent items right now", "teal", null));
 		}
 
-		return new DashboardSummaryResponse(leads, openFollowUps, providers, onboarding, expiring, baaGaps,
+		return new DashboardSummaryResponse(leads, openFollowUps, providers, onboarding, expiring, expired, baaGaps,
 				itemCount, lowStock, openRequests, visitsWaiting, attention.stream().limit(4).toList());
 	}
 

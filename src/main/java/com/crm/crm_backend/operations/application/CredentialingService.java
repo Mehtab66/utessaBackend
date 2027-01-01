@@ -165,11 +165,20 @@ public class CredentialingService {
 		Payer payer = requirePayer(e.getPayerId());
 		String group = group(e, r);
 		requireNew(e, ops.staff(e.getStaffId()), payer, r, group);
+		java.time.LocalDate submittedBefore = e.getSubmittedOn();
+		java.time.LocalDate effectiveBefore = e.getEffectiveOn();
+		java.time.LocalDate recredBefore = e.getRecredDue();
+		java.time.LocalDate followBefore = e.getFollowUpOn();
 		apply(e, r, payer, group);
 		boolean changed = !Objects.equals(before, e.getStatus());
-		if (changed || OpsSupport.clean(r.note()) != null) {
+		boolean datesChanged = !Objects.equals(submittedBefore, e.getSubmittedOn())
+				|| !Objects.equals(effectiveBefore, e.getEffectiveOn())
+				|| !Objects.equals(recredBefore, e.getRecredDue())
+				|| !Objects.equals(followBefore, e.getFollowUpOn());
+		if (changed || datesChanged || OpsSupport.clean(r.note()) != null) {
 			List<Map<String, Object>> h = OpsSupport.copy(e.getHistory());
-			h.add(OpsSupport.historyEntry(e.getStatus(), noteOr(r.note(), changed ? "Status changed from " + before + "." : ""), ops.actorName(principal)));
+			String fallback = changed ? "Status changed from " + before + "." : datesChanged ? "Enrollment dates updated." : "";
+			h.add(OpsSupport.historyEntry(e.getStatus(), noteOr(r.note(), fallback), ops.actorName(principal)));
 			e.setHistory(h);
 		}
 		return toEnrollment(enrollmentRepository.save(e));
@@ -223,6 +232,13 @@ public class CredentialingService {
 		requireStatus(r.status(), PRIVILEGE_STATUSES);
 		ops.staff(r.staffId());
 		Facility facility = requireFacility(r.facilityId());
+		reject(ContactChecks.notFutureDateError(r.approvedOn(), "Approval date"));
+		boolean duplicate = privilegeRepository.findByOrganizationId(ops.orgId()).stream()
+				.anyMatch(other -> other.getStaffId().equals(r.staffId()) && other.getFacilityId().equals(facility.getId())
+						&& (id == null || !other.getId().equals(id)));
+		if (duplicate) {
+			throw ApiException.conflict("This provider already has a privilege record at this facility.");
+		}
 		Privilege p = id == null ? new Privilege() : privilegeRepository.findByIdAndOrganizationId(id, ops.orgId())
 				.orElseThrow(() -> ApiException.notFound("Privilege record not found."));
 		String before = p.getStatus();
@@ -311,6 +327,16 @@ public class CredentialingService {
 	}
 
 	private void apply(PayerEnrollment e, EnrollmentRequest r, Payer payer, String group) {
+		reject(ContactChecks.notFutureDateError(r.submittedOn(), "Submitted date"));
+		if (r.submittedOn() != null && r.effectiveOn() != null && r.effectiveOn().isBefore(r.submittedOn())) {
+			throw ApiException.badRequest("Effective date cannot be before the submitted date.");
+		}
+		if (r.effectiveOn() != null && r.recredDue() != null && !r.recredDue().isAfter(r.effectiveOn())) {
+			throw ApiException.badRequest("Re-credentialing due must be after the effective date.");
+		}
+		if (r.followUpOn() != null && (e.getFollowUpOn() == null || !r.followUpOn().equals(e.getFollowUpOn()))) {
+			reject(ContactChecks.notPastDateError(r.followUpOn(), "Follow-up date"));
+		}
 		e.setStatus(r.status());
 		e.setState(OpsSupport.clean(r.state()));
 		e.setProducts(products(r, payer));

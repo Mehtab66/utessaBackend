@@ -52,6 +52,11 @@ public class InventoryController {
 		return service.items(principal);
 	}
 
+	@GetMapping("/items/{id}")
+	public ItemResponse item(@AuthenticationPrincipal UserPrincipal principal, @PathVariable UUID id) {
+		return service.item(principal, id);
+	}
+
 	@PostMapping("/items")
 	@ResponseStatus(HttpStatus.CREATED)
 	public ItemResponse createItem(@AuthenticationPrincipal UserPrincipal principal, @Valid @RequestBody ItemRequest body) {

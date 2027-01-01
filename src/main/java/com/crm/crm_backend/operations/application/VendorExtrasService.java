@@ -1,7 +1,11 @@
 package com.crm.crm_backend.operations.application;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -80,10 +84,30 @@ public class VendorExtrasService {
 		if (r.invoiceDate() != null && r.dueDate() != null && r.dueDate().isBefore(r.invoiceDate())) {
 			throw ApiException.badRequest("Due date cannot be before the invoice date.");
 		}
+		String number = r.number().trim();
+		boolean duplicate = invoiceRepository.findByOrganizationIdAndVendorIdOrderByInvoiceDateDesc(ops.orgId(), r.vendorId()).stream()
+				.anyMatch(other -> other.getNumber() != null && other.getNumber().equalsIgnoreCase(number) && (id == null || !other.getId().equals(id)));
+		if (duplicate) {
+			throw ApiException.conflict("This vendor already has an invoice with this number.");
+		}
+		if ("Paid".equals(status)) {
+			if (r.paidOn() == null) {
+				throw ApiException.badRequest("Enter the paid date.");
+			}
+			if (OpsSupport.clean(r.method()) == null) {
+				throw ApiException.badRequest("Enter the payment method.");
+			}
+			if (r.invoiceDate() != null && r.paidOn().isBefore(r.invoiceDate())) {
+				throw ApiException.badRequest("Paid date cannot be before the invoice date.");
+			}
+			if (r.paidAmount() != null && r.amount() != null && r.paidAmount().compareTo(r.amount()) > 0) {
+				throw ApiException.badRequest("Amount paid cannot be more than the invoice amount.");
+			}
+		}
 		VendorInvoice inv = id == null ? new VendorInvoice() : invoiceRepository.findByIdAndOrganizationId(id, ops.orgId())
 				.orElseThrow(() -> ApiException.notFound("Invoice not found."));
 		inv.setVendorId(r.vendorId());
-		inv.setNumber(r.number().trim());
+		inv.setNumber(number);
 		inv.setInvoiceDate(r.invoiceDate());
 		inv.setDueDate(r.dueDate());
 		inv.setAmount(r.amount());
@@ -127,9 +151,9 @@ public class VendorExtrasService {
 			throw ApiException.conflict("A specialty called " + name + " already exists.");
 		}
 		s.setName(name);
-		s.setFolders(r.folders() == null ? new ArrayList<>() : new ArrayList<>(r.folders()));
-		s.setCredentials(r.credentials() == null ? new ArrayList<>() : new ArrayList<>(r.credentials()));
-		s.setIntake(r.intake() == null ? new ArrayList<>() : new ArrayList<>(r.intake()));
+		s.setFolders(cleanFolders(r.folders()));
+		s.setCredentials(cleanLines(r.credentials(), "Credential"));
+		s.setIntake(cleanLines(r.intake(), "Intake question"));
 		if (id == null) {
 			s.setSortOrder(100 + specialtyRepository.findByOrganizationIdOrderBySortOrderAscNameAsc(ops.orgId()).size());
 		}
@@ -145,11 +169,61 @@ public class VendorExtrasService {
 	@Transactional
 	public void deleteSpecialty(UserPrincipal principal, UUID id) {
 		ops.require(principal, OpsSupport.VENDORS);
-		specialtyRepository.delete(requireSpecialty(id));
+		SpecialtyTemplate template = requireSpecialty(id);
+		for (com.crm.crm_backend.operations.domain.Vendor vendor : vendorRepository.findByOrganizationIdAndSpecialtyIgnoreCase(ops.orgId(), template.getName())) {
+			vendor.setSpecialty(null);
+			vendorRepository.save(vendor);
+		}
+		specialtyRepository.delete(template);
 	}
 
 	private SpecialtyTemplate requireSpecialty(UUID id) {
 		return specialtyRepository.findByIdAndOrganizationId(id, ops.orgId()).orElseThrow(() -> ApiException.notFound("Specialty template not found."));
+	}
+
+	private static List<Map<String, Object>> cleanFolders(List<Map<String, Object>> folders) {
+		List<Map<String, Object>> out = new ArrayList<>();
+		java.util.Set<String> seen = new LinkedHashSet<>();
+		for (Map<String, Object> f : folders == null ? List.<Map<String, Object>>of() : folders) {
+			String name = f.get("name") == null ? "" : f.get("name").toString().trim();
+			if (name.isEmpty()) {
+				continue;
+			}
+			if (name.length() > 80) {
+				throw ApiException.badRequest("Folder name can be up to 80 characters.");
+			}
+			String parent = f.get("parent") == null || f.get("parent").toString().isBlank() ? null : f.get("parent").toString().trim();
+			if (parent != null && parent.length() > 80) {
+				throw ApiException.badRequest("Folder name can be up to 80 characters.");
+			}
+			String key = (parent == null ? "" : parent.toLowerCase(Locale.US) + ">") + name.toLowerCase(Locale.US);
+			if (!seen.add(key)) {
+				continue;
+			}
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("name", name);
+			row.put("parent", parent);
+			out.add(row);
+		}
+		return out;
+	}
+
+	private static List<String> cleanLines(List<String> lines, String label) {
+		List<String> out = new ArrayList<>();
+		java.util.Set<String> seen = new LinkedHashSet<>();
+		for (String line : lines == null ? List.<String>of() : lines) {
+			if (line == null || line.isBlank()) {
+				continue;
+			}
+			String name = line.trim();
+			if (name.length() > 80) {
+				throw ApiException.badRequest(label + " can be up to 80 characters.");
+			}
+			if (seen.add(name.toLowerCase(Locale.US))) {
+				out.add(name);
+			}
+		}
+		return out;
 	}
 
 	private InvoiceResponse toInvoice(VendorInvoice i) {

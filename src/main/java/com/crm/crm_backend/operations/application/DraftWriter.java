@@ -49,7 +49,7 @@ public class DraftWriter {
 					List.of("Access only the records you need for your job", "Verify identity before sharing any information", "Keep screens locked and paper out of sight", "Use only approved, secure email and texting for patient information", "Report lost devices or misdirected information to the privacy officer the same day"),
 					List.of("Lock your screen when you step away", "Shred paper with patient information"), List.of("Don't look up friends, family or yourself", "Don't post about patients anywhere"),
 					List.<String[]>of(new String[] { "What is PHI?", "Any health information that can identify a patient" }, new String[] { "Who do you tell about a possible breach?", "The privacy officer, the same day" })),
-			new Topic(p("vital|blood pressure|\\bbp\\b|pulse|room"), "Rooming a patient and taking vitals",
+			new Topic(p("vital|blood pressure|\\bbp\\b|pulse|rooming"), "Rooming a patient and taking vitals",
 					List.of("Room patients within 5 minutes of check-in", "Measure blood pressure accurately", "Recognize vitals that must be reported right away"),
 					List.of("Call the patient by first name and confirm date of birth", "Clean your hands and explain what you will do", "Seat the patient with back supported, feet flat and arm at heart level", "Use the right cuff size; wait 5 minutes of rest before measuring", "Record BP, pulse, temperature, SpO2, weight and height", "Review medications and allergies", "Report critical values to the provider right away"),
 					List.of("Use the right cuff size", "Recheck abnormal readings"), List.of("Don't measure BP over clothing", "Don't round readings"),
@@ -117,8 +117,11 @@ public class DraftWriter {
 		String audience = blank(r.audience()) ? "All staff" : r.audience().trim();
 		boolean shortLen = "short".equals(r.length());
 		boolean longLen = "long".equals(r.length());
-		Topic k = TOPICS.stream().filter(t -> t.re().matcher(prompt).find()).findFirst().orElse(null);
-		String topic = k != null ? k.title() : capitalize(prompt.replaceAll("(?i)^(how to|create|write|make)\\s+", "").replaceAll("[.?!]+$", ""));
+		Topic k = bestTopic(prompt);
+		if (k == null) {
+			throw com.crm.crm_backend.shared.exception.ApiException.badRequest("No template was found for this topic.");
+		}
+		String topic = k.title();
 		List<String> steps = new ArrayList<>(k != null ? k.steps() : List.of("Prepare: review the policy and gather what you need", "Confirm the patient or task details before you start", "Do the task step by step, following practice policy", "Document what you did, when, and any issues", "Escalate anything unusual to your supervisor"));
 		List<String> obj = new ArrayList<>(k != null ? k.objectives() : List.of("Explain why " + topic.toLowerCase(Locale.ROOT) + " matters for patients and the practice", "Complete the task correctly and safely", "Know when and how to escalate"));
 		List<String[]> quiz = new ArrayList<>(k != null ? k.quiz() : List.<String[]>of(new String[] { "Why does this task matter?", "Patient safety, a good patient experience and compliance" }, new String[] { "Who do you escalate to?", "Your supervisor or the provider on duty" }));
@@ -244,8 +247,11 @@ public class DraftWriter {
 		String prompt = r.prompt().trim();
 		String type = RESOURCE_TYPES.contains(r.type()) ? r.type() : "handout";
 		boolean shortLen = "short".equals(r.length());
-		Resource k = RESOURCES.stream().filter(t -> t.re().matcher(prompt).find()).findFirst().orElse(null);
-		String topic = k != null ? k.title() : capitalize(prompt.replaceAll("(?i)^(please\\s+)?(how to|create|write|make|draft)\\s+(a|an|the)?\\s*", "").replaceAll("[.?!]+$", ""));
+		Resource k = bestResource(prompt);
+		if (k == null) {
+			throw com.crm.crm_backend.shared.exception.ApiException.badRequest("No template was found for this topic.");
+		}
+		String topic = k.title();
 		List<String> pts = new ArrayList<>(k != null ? k.points() : List.of("Explain what " + topic.toLowerCase(Locale.ROOT) + " means for patients", "List what the patient needs to do, step by step", "Say who to contact with questions"));
 		List<String> call = k != null ? k.call() : List.of("Call our office with questions");
 		List<String[]> faq = new ArrayList<>(k != null ? k.faq() : List.<String[]>of(new String[] { "Who do I call with questions?", "Call our office during business hours." }));
@@ -385,6 +391,41 @@ public class DraftWriter {
 
 	private static String today() {
 		return LocalDate.now().format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US));
+	}
+
+	private static Topic bestTopic(String prompt) {
+		Topic best = null;
+		int score = 0;
+		for (Topic t : TOPICS) {
+			int n = hits(t.re(), prompt);
+			if (n > score) {
+				score = n;
+				best = t;
+			}
+		}
+		return best;
+	}
+
+	private static Resource bestResource(String prompt) {
+		Resource best = null;
+		int score = 0;
+		for (Resource t : RESOURCES) {
+			int n = hits(t.re(), prompt);
+			if (n > score) {
+				score = n;
+				best = t;
+			}
+		}
+		return best;
+	}
+
+	private static int hits(Pattern re, String prompt) {
+		java.util.regex.Matcher m = re.matcher(prompt);
+		int n = 0;
+		while (m.find()) {
+			n++;
+		}
+		return n;
 	}
 
 	private static boolean blank(String s) {

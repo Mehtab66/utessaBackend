@@ -7,11 +7,18 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.util.EnumSet;
+
+import com.crm.crm_backend.crm.domain.AppointmentStatus;
+import com.crm.crm_backend.crm.infrastructure.AppointmentRepository;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.CredentialChangeResponse;
+import com.crm.crm_backend.operations.api.dto.StaffDtos.InactiveImpact;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffRequest;
 import com.crm.crm_backend.operations.api.dto.StaffDtos.StaffResponse;
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
 import com.crm.crm_backend.operations.domain.StaffMember;
+import com.crm.crm_backend.operations.infrastructure.PayerEnrollmentRepository;
 import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
@@ -23,14 +30,28 @@ import com.crm.crm_backend.shared.validation.PersonNames;
 @Service
 public class StaffService {
 
+	private static final EnumSet<AppointmentStatus> BOOKED = EnumSet.of(
+			AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED, AppointmentStatus.CHECKED_IN);
+
 	private final StaffMemberRepository repository;
 	private final CredentialHistory history;
 	private final OpsSupport ops;
+	private final AppointmentRepository appointments;
+	private final PayerEnrollmentRepository enrollments;
 
-	public StaffService(StaffMemberRepository repository, CredentialHistory history, OpsSupport ops) {
+	public StaffService(StaffMemberRepository repository, CredentialHistory history, OpsSupport ops,
+			AppointmentRepository appointments, PayerEnrollmentRepository enrollments) {
 		this.repository = repository;
 		this.history = history;
 		this.ops = ops;
+		this.appointments = appointments;
+		this.enrollments = enrollments;
+	}
+
+	@Transactional(readOnly = true)
+	public StaffResponse get(UserPrincipal principal, UUID id, boolean provider) {
+		RoleGuard.requireAny(principal, provider ? "creds" : "staff", "docvault");
+		return toResponse(require(id, provider));
 	}
 
 	@Transactional(readOnly = true)
@@ -60,6 +81,32 @@ public class StaffService {
 		apply(member, request, forceProvider);
 		history.save(member, before, deaBefore, ops.actorName(principal));
 		return toResponse(repository.save(member));
+	}
+
+	/** The signed-in provider's own record. */
+	@Transactional(readOnly = true)
+	public StaffResponse own(UserPrincipal principal) {
+		RoleGuard.requireOrgAccess(principal, "dash");
+		return repository.findByOrganizationIdAndUserId(principal.organizationId(), principal.userId())
+				.filter(StaffMember::isProvider)
+				.map(this::toResponse)
+				.orElseThrow(() -> ApiException.notFound("No provider record is linked to your login."));
+	}
+
+	/** Booked visits and insurance enrollments that an Inactive change would affect. */
+	@Transactional(readOnly = true)
+	public InactiveImpact inactiveImpact(UserPrincipal principal, UUID id) {
+		RoleGuard.requireOrgAccess(principal, "creds");
+		StaffMember member = require(id, true);
+		UUID orgId = TenantContext.requireOrganizationId();
+		Instant now = Instant.now();
+		long visits = appointments.findByOrganizationIdOrderByStartsAtAsc(orgId).stream()
+				.filter(a -> member.getId().equals(a.getProviderId()))
+				.filter(a -> BOOKED.contains(a.getStatus()))
+				.filter(a -> a.getStartsAt() != null && !a.getStartsAt().isBefore(now))
+				.count();
+		long enrollmentCount = enrollments.findByOrganizationIdAndStaffId(orgId, member.getId()).size();
+		return new InactiveImpact(visits, enrollmentCount);
 	}
 
 	/** Who changed this person's credentials, newest first. */
@@ -118,6 +165,48 @@ public class StaffService {
 		}
 		if (forceProvider && r.deaExpiresOn() != null && r.deaExpiresOn().isBefore(java.time.LocalDate.now())) {
 			problems.add("DEA registration has expired.");
+		}
+		if (r.credentials() != null) {
+			java.util.Map<String, java.time.LocalDate> previous = new java.util.HashMap<>();
+			if (m.getCredentialsJson() != null) {
+				for (java.util.Map<String, Object> old : m.getCredentialsJson()) {
+					if (old.get("id") != null) {
+						previous.put(String.valueOf(old.get("id")), parseDay(old.get("expiresOn")));
+					}
+				}
+			}
+			for (java.util.Map<String, Object> c : r.credentials()) {
+				java.time.LocalDate issued = parseDay(c.get("issuedOn"));
+				java.time.LocalDate expires = parseDay(c.get("expiresOn"));
+				if (issued != null && expires != null && !expires.isAfter(issued)) {
+					problems.add("Expiry must be after the issue date.");
+					break;
+				}
+				java.time.LocalDate was = c.get("id") == null ? null : previous.get(String.valueOf(c.get("id")));
+				if (was != null && expires != null && expires.isBefore(was)) {
+					problems.add("The new expiry date is earlier than the current expiry date.");
+					break;
+				}
+			}
+		}
+		String npi = blankToNull(r.npi());
+		if (npi != null && ContactChecks.npiError(npi, false, "NPI").isEmpty()) {
+			repository.findByOrganizationIdAndNpi(TenantContext.requireOrganizationId(), npi).ifPresent((other) -> {
+				if (m.getId() == null || !other.getId().equals(m.getId())) {
+					problems.add("This NPI is already registered.");
+				}
+			});
+		}
+		String workEmail = blankToNull(r.email());
+		if (workEmail != null) {
+			repository.findByOrganizationIdAndEmailIgnoreCase(TenantContext.requireOrganizationId(), workEmail).ifPresent((other) -> {
+				if (m.getId() == null || !other.getId().equals(m.getId())) {
+					problems.add("This work email is already used by " + other.getFirstName() + " " + other.getLastName() + ".");
+				}
+			});
+		}
+		if (r.notes() != null && r.notes().length() > 4000) {
+			problems.add("Notes can be up to 4000 characters.");
 		}
 		if (!problems.isEmpty()) {
 			throw ApiException.badRequest(String.join(" ", problems));
@@ -218,5 +307,16 @@ public class StaffService {
 			return null;
 		}
 		return value.trim();
+	}
+
+	private static java.time.LocalDate parseDay(Object v) {
+		if (v == null || v.toString().isBlank()) {
+			return null;
+		}
+		try {
+			return java.time.LocalDate.parse(v.toString().trim().substring(0, Math.min(10, v.toString().trim().length())));
+		} catch (RuntimeException ex) {
+			return null;
+		}
 	}
 }

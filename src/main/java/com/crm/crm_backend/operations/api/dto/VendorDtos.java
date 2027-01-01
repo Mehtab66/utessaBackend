@@ -18,7 +18,7 @@ public final class VendorDtos {
 	}
 
 	public record VendorRequest(
-			@NotBlank @Size(max = 255) String name,
+			@NotBlank @Size(max = 255, message = "Vendor name can be at most 255 characters.") String name,
 			@NotBlank @Size(max = 100) String category,
 			@Size(max = 100) String folder,
 			@Size(max = 100) String specialty,
