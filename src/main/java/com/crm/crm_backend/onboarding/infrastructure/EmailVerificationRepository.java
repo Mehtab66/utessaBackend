@@ -9,4 +9,6 @@ import com.crm.crm_backend.onboarding.domain.EmailVerification;
 
 public interface EmailVerificationRepository extends JpaRepository<EmailVerification, UUID> {
 	Optional<EmailVerification> findFirstByEmailIgnoreCaseAndConsumedAtIsNullOrderByCreatedAtDesc(String email);
+
+	Optional<EmailVerification> findFirstByEmailIgnoreCaseOrderByCreatedAtDesc(String email);
 }

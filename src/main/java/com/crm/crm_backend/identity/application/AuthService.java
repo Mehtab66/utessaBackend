@@ -163,6 +163,7 @@ public class AuthService {
 		if (user.isEmailVerified()) {
 			throw ApiException.badRequest("Email is already verified.");
 		}
+		verificationService.requireResendAllowed(email);
 		verificationService.issueCode(email);
 	}
 

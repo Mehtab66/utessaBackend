@@ -1,6 +1,7 @@
 package com.crm.crm_backend.onboarding.application;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
@@ -8,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -25,6 +27,7 @@ public class VerificationService {
 
 	private static final Logger log = LoggerFactory.getLogger(VerificationService.class);
 	private static final SecureRandom RANDOM = new SecureRandom();
+	static final int RESEND_COOLDOWN_SECONDS = 60;
 
 	private final EmailVerificationRepository verificationRepository;
 	private final PasswordEncoder passwordEncoder;
@@ -41,6 +44,20 @@ public class VerificationService {
 		this.verificationRepository = verificationRepository;
 		this.passwordEncoder = passwordEncoder;
 		this.mailSender = mailSender;
+	}
+
+	/** Blocks another code until 60 seconds have passed since the last one was issued. */
+	@Transactional(readOnly = true)
+	public void requireResendAllowed(String email) {
+		verificationRepository.findFirstByEmailIgnoreCaseOrderByCreatedAtDesc(email.trim().toLowerCase())
+				.ifPresent(last -> {
+					long elapsed = Duration.between(last.getCreatedAt(), Instant.now()).getSeconds();
+					if (elapsed < RESEND_COOLDOWN_SECONDS) {
+						long wait = RESEND_COOLDOWN_SECONDS - Math.max(elapsed, 0);
+						throw new ApiException(HttpStatus.TOO_MANY_REQUESTS,
+								"Please wait " + wait + " seconds before requesting another code.");
+					}
+				});
 	}
 
 	@Transactional
