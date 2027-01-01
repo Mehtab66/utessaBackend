@@ -213,6 +213,9 @@ public class OpenShiftService {
 		UUID org = support.org(p);
 		OpenShift o = loadOpen(org, openShiftId);
 		requireOpen(o);
+		if (!canSeeOpenShift(p, o)) {
+			throw ApiException.forbidden("This open shift is not available for your role.");
+		}
 		if (!o.getStartsAt().isAfter(Instant.now())) {
 			throw ApiException.badRequest("This shift has already started.");
 		}
@@ -361,6 +364,7 @@ public class OpenShiftService {
 				TcSupport.startOf(from, zone), TcSupport.startOf(to.plusDays(1), zone)).stream()
 				.filter(o -> !OpenShift.CANCELLED.equals(o.getStatus()))
 				.filter(o -> admin || OpenShift.OPEN.equals(o.getStatus()))
+				.filter(o -> admin || canSeeOpenShift(p, o))
 				.toList();
 		if (list.isEmpty()) {
 			return List.of();
@@ -674,5 +678,14 @@ public class OpenShiftService {
 		}
 		Member m = members.get(id);
 		return m == null ? "Former member" : m.name();
+	}
+
+	private boolean canSeeOpenShift(UserPrincipal p, OpenShift o) {
+		List<String> keys = o.getRoleKeys();
+		if (keys == null || keys.isEmpty()) {
+			return true;
+		}
+		String role = p.role() == null ? "" : p.role();
+		return keys.stream().anyMatch(k -> k != null && k.equalsIgnoreCase(role));
 	}
 }

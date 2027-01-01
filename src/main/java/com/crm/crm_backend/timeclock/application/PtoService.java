@@ -80,7 +80,7 @@ public class PtoService {
 			throw ApiException.badRequest("Time off requests can cover at most 60 days. Split longer leave into parts.");
 		}
 		if (body.hours() == null || body.hours().signum() <= 0) {
-			throw ApiException.badRequest("Enter how many hours you'll be off.");
+			throw ApiException.badRequest("Hours must be greater than 0.");
 		}
 		if (body.hours().compareTo(MAX_HOURS_PER_DAY.multiply(BigDecimal.valueOf(days))) > 0) {
 			throw ApiException.badRequest("That's more hours than there are in those days.");

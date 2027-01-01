@@ -130,6 +130,9 @@ public class WorkspaceService {
 		t.setTitle(r.title().trim());
 		t.setNotes(blank(r.notes()));
 		t.setPriority(pick(r.priority(), PRIORITIES, "MEDIUM"));
+		if (t.getId() == null && r.dueDate() != null && r.dueDate().isBefore(java.time.LocalDate.now())) {
+			throw com.crm.crm_backend.shared.exception.ApiException.badRequest("Due date cannot be in the past.");
+		}
 		t.setDueDate(r.dueDate());
 		UUID assignee = r.assigneeUserId() != null ? r.assigneeUserId() : p.userId();
 		requireMember(assignee);
