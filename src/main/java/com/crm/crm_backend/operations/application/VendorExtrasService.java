@@ -20,6 +20,7 @@ import com.crm.crm_backend.operations.infrastructure.VendorInvoiceRepository;
 import com.crm.crm_backend.operations.infrastructure.VendorRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 
 /** Vendor invoices and specialty templates. */
 @Service
@@ -68,6 +69,16 @@ public class VendorExtrasService {
 		String status = OpsSupport.clean(r.status()) == null ? "Unpaid" : r.status().trim();
 		if (!INVOICE_STATUSES.contains(status)) {
 			throw ApiException.badRequest("Unknown invoice status: " + status);
+		}
+		if (r.amount() == null || r.amount().signum() <= 0) {
+			throw ApiException.badRequest("Amount must be more than 0.");
+		}
+		String money = ContactChecks.moneyError(r.paidAmount(), "Amount paid");
+		if (!money.isEmpty()) {
+			throw ApiException.badRequest(money);
+		}
+		if (r.invoiceDate() != null && r.dueDate() != null && r.dueDate().isBefore(r.invoiceDate())) {
+			throw ApiException.badRequest("Due date cannot be before the invoice date.");
 		}
 		VendorInvoice inv = id == null ? new VendorInvoice() : invoiceRepository.findByIdAndOrganizationId(id, ops.orgId())
 				.orElseThrow(() -> ApiException.notFound("Invoice not found."));

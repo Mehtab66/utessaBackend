@@ -32,6 +32,7 @@ import com.crm.crm_backend.operations.infrastructure.PayerRepository;
 import com.crm.crm_backend.operations.infrastructure.PrivilegeRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 
 /** Payer enrollment (insurance credentialing) and hospital privileges. */
 @Service
@@ -86,6 +87,8 @@ public class CredentialingService {
 	public PayerResponse savePayer(UserPrincipal principal, UUID id, PayerRequest r) {
 		ops.require(principal, OpsSupport.CREDS);
 		Payer p = id == null ? new Payer() : requirePayer(id);
+		reject(ContactChecks.wholeNumberError(r.typicalDays(), 1, 365, "Typical days to approval"));
+		reject(ContactChecks.wholeNumberError(r.recredMonths(), 1, 120, "Re-credential months"));
 		p.setName(r.name().trim());
 		p.setShortName(r.shortName().trim());
 		p.setPayerType(OpsSupport.clean(r.payerType()));
@@ -191,6 +194,7 @@ public class CredentialingService {
 	public FacilityResponse saveFacility(UserPrincipal principal, UUID id, FacilityRequest r) {
 		ops.require(principal, OpsSupport.CREDS);
 		Facility f = id == null ? new Facility() : requireFacility(id);
+		reject(ContactChecks.wholeNumberError(r.cycleMonths(), 1, 120, "Reappointment cycle"));
 		f.setName(r.name().trim());
 		f.setFacilityType(OpsSupport.clean(r.facilityType()));
 		f.setContact(OpsSupport.clean(r.contact()));
@@ -358,6 +362,12 @@ public class CredentialingService {
 				e.getGroupInfo(), e.getMethod(), e.getSubmittedOn(), e.getReference(), e.getProviderPin(), e.getEffectiveOn(),
 				e.getRecredDue(), e.getFollowUpOn(), e.getOwnerName(), e.getNotes(), OpsSupport.copy(e.getHistory()), e.getCreatedAt(), e.getUpdatedAt(),
 				e.getOwnerUserId(), e.getState(), e.getGroupId());
+	}
+
+	private static void reject(String error) {
+		if (error != null && !error.isEmpty()) {
+			throw ApiException.badRequest(error);
+		}
 	}
 
 	private FacilityResponse toFacility(Facility f) {

@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.crm.crm_backend.crm.application.InsuranceService;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -67,11 +68,13 @@ public class PracticeGroups {
 		ops.require(p, OpsSupport.CREDS);
 		String name = name(r.name(), "Enter the legal name of the group.");
 		Map<String, Object> vals = clean(r.vals(), GROUP_FIELDS);
-		String tax = digits(vals.get("taxId"));
-		if (!tax.isEmpty()) {
-			if (tax.length() != 9) {
-				throw ApiException.badRequest("A tax ID has 9 digits.");
+		checkContacts(vals, false);
+		if (vals.containsKey("taxId")) {
+			String taxErr = ContactChecks.taxIdError(String.valueOf(vals.get("taxId")), false, "Tax ID");
+			if (!taxErr.isEmpty()) {
+				throw ApiException.badRequest(taxErr);
 			}
+			String tax = digits(vals.get("taxId"));
 			vals.put("taxId", tax.substring(0, 2) + "-" + tax.substring(2));
 		}
 		String npi = digits(vals.get("npi"));
@@ -143,6 +146,7 @@ public class PracticeGroups {
 				throw ApiException.badRequest("Enter the full address: street, city, state and ZIP.");
 			}
 		}
+		checkContacts(vals, true);
 		if (r.groupId() != null) {
 			groupName(r.groupId(), false);
 		}
@@ -196,12 +200,62 @@ public class PracticeGroups {
 			if (!allowed.contains(e.getKey()) || v == null || v.toString().isBlank()) {
 				continue;
 			}
-			if (v.toString().length() > 2000) {
-				throw ApiException.badRequest("One of the answers is too long.");
+			int max = maxLen(e.getKey());
+			if (v.toString().length() > max) {
+				throw ApiException.badRequest(label(e.getKey()) + " can be at most " + max + " characters.");
 			}
 			out.put(e.getKey(), v instanceof Boolean ? v : v.toString().trim());
 		}
 		return out;
+	}
+
+	private static void checkContacts(Map<String, Object> vals, boolean zipRequired) {
+		reject(ContactChecks.zipError(str(vals.get("zip")), zipRequired, "ZIP"));
+		reject(ContactChecks.zipError(str(vals.get("payZip")), false, "Payment ZIP"));
+		reject(ContactChecks.phoneError(str(vals.get("phone")), false, "Phone", false));
+		reject(ContactChecks.phoneError(str(vals.get("fax")), false, "Fax", false));
+		reject(ContactChecks.phoneError(str(vals.get("contactPhone")), false, "Contact phone", false));
+		reject(ContactChecks.emailError(str(vals.get("email")), false, "Email"));
+		reject(ContactChecks.stateError(str(vals.get("state")), zipRequired, "State"));
+		reject(ContactChecks.stateError(str(vals.get("payState")), false, "Payment state"));
+	}
+
+	private static void reject(String error) {
+		if (error != null && !error.isEmpty()) {
+			throw ApiException.badRequest(error);
+		}
+	}
+
+	private static String str(Object v) {
+		return v == null ? "" : v.toString();
+	}
+
+	private static int maxLen(String key) {
+		return switch (key) {
+			case "zip", "payZip" -> 10;
+			case "phone", "fax", "contactPhone" -> 30;
+			case "email" -> 254;
+			case "taxId", "npi" -> 12;
+			case "state", "payState" -> 2;
+			case "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday" -> 11;
+			default -> 200;
+		};
+	}
+
+	private static String label(String key) {
+		return switch (key) {
+			case "taxId" -> "Tax ID";
+			case "npi" -> "NPI";
+			case "zip" -> "ZIP";
+			case "payZip" -> "Payment ZIP";
+			case "contactPhone" -> "Contact phone";
+			case "contactName" -> "Credentialing contact";
+			case "payStreet" -> "Payment street";
+			case "paySuite" -> "Payment suite";
+			case "payCity" -> "Payment city";
+			case "payState" -> "Payment state";
+			default -> key.substring(0, 1).toUpperCase() + key.substring(1);
+		};
 	}
 
 	private Map<String, Object> read(String v) {

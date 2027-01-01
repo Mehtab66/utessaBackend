@@ -31,6 +31,7 @@ import com.crm.crm_backend.operations.infrastructure.InventoryItemRepository;
 import com.crm.crm_backend.operations.infrastructure.InventoryRequestRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 
 /**
  * Supplies, equipment and device logins. Everyone in the practice can see stock and ask for
@@ -129,6 +130,21 @@ public class InventoryService {
 		Asset a = id == null ? new Asset() : requireAsset(id);
 		if (r.assignedStaffId() != null) {
 			ops.staff(r.assignedStaffId());
+		}
+		String priceErr = ContactChecks.moneyError(r.price(), "Price");
+		if (!priceErr.isEmpty()) {
+			throw ApiException.badRequest(priceErr);
+		}
+		String pmErr = ContactChecks.wholeNumberError(r.pmMonths(), 0, 120, "Preventive maintenance months");
+		if (!pmErr.isEmpty()) {
+			throw ApiException.badRequest(pmErr);
+		}
+		if (r.purchasedOn() != null && r.warrantyEnds() != null && !r.warrantyEnds().isAfter(r.purchasedOn())) {
+			throw ApiException.badRequest("Warranty end date must be after the purchase date.");
+		}
+		String ipErr = ContactChecks.ipError(r.itIp(), false, "IP address");
+		if (!ipErr.isEmpty()) {
+			throw ApiException.badRequest(ipErr);
 		}
 		a.setTag(OpsSupport.clean(r.tag()) != null ? r.tag().trim() : id == null ? "AST-" + (1001 + assetRepository.countByOrganizationId(ops.orgId())) : a.getTag());
 		a.setAssetType(r.assetType().trim());

@@ -1,5 +1,7 @@
 package com.crm.crm_backend.operations.application;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -20,6 +22,7 @@ import com.crm.crm_backend.operations.infrastructure.TrackerRowRepository;
 import com.crm.crm_backend.operations.infrastructure.TrackerTabRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 
 /** Configurable trackers: provider ones need the credentialing permission, staff ones the staff permission. */
 @Service
@@ -117,6 +120,9 @@ public class TrackerService {
 				}
 			}
 		}
+		if ("cme".equalsIgnoreCase(t.getCode())) {
+			checkCme(vals);
+		}
 		row.setTabId(t.getId());
 		row.setStaffId(r.staffId());
 		row.setVals(vals);
@@ -128,6 +134,32 @@ public class TrackerService {
 		TrackerRow row = rowRepository.findByIdAndOrganizationId(id, ops.orgId()).orElseThrow(() -> ApiException.notFound("Row not found."));
 		requireScope(principal, requireTab(row.getTabId()).getScope());
 		rowRepository.delete(row);
+	}
+
+	private static void checkCme(Map<String, Object> vals) {
+		Object credits = vals.get("credits");
+		if (credits != null && !String.valueOf(credits).isBlank()) {
+			double n;
+			try {
+				n = Double.parseDouble(String.valueOf(credits).trim());
+			} catch (NumberFormatException ex) {
+				throw ApiException.badRequest("Credits must be a number.");
+			}
+			if (n <= 0) {
+				throw ApiException.badRequest("Credits must be more than 0.");
+			}
+		}
+		Object done = vals.get("done");
+		if (done != null && !String.valueOf(done).isBlank()) {
+			try {
+				String err = ContactChecks.notFutureDateError(LocalDate.parse(String.valueOf(done).trim().substring(0, 10)), "Completed date");
+				if (!err.isEmpty()) {
+					throw ApiException.badRequest(err);
+				}
+			} catch (DateTimeParseException | StringIndexOutOfBoundsException ex) {
+				throw ApiException.badRequest("Completed date is not a valid date.");
+			}
+		}
 	}
 
 	private void requireScope(UserPrincipal principal, String scope) {
