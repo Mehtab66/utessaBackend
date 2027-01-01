@@ -185,6 +185,7 @@ public class AuthService {
 			throw ApiException.unauthorized("Invalid email or password.");
 		}
 		limiter.clear(email);
+		requireVerifiedEmail(user);
 		if (twoStep.enabled(user.getId())) {
 			// Password right; the session starts only after the code
 			return new LoginResult(null, twoStep.startChallenge(user.getId()));
@@ -205,6 +206,7 @@ public class AuthService {
 			throw v.ticketDead() ? ApiException.unauthorized(v.message()) : ApiException.badRequest(v.message());
 		}
 		User user = userRepository.findById(v.userId()).orElseThrow(() -> ApiException.unauthorized("Sign in again."));
+		requireVerifiedEmail(user);
 		AuthResponse auth = issueAuth(user);
 		sessions.recordSignIn(user.getId(), true, v.usedBackupCode() ? "Backup code" : null);
 		return auth;
@@ -264,7 +266,14 @@ public class AuthService {
 		return issueAuth(user);
 	}
 
+	private void requireVerifiedEmail(User user) {
+		if (!user.isSuperAdmin() && !user.isEmailVerified()) {
+			throw ApiException.forbidden("Please verify your email address before signing in.");
+		}
+	}
+
 	private AuthResponse issueAuth(User user) {
+		requireVerifiedEmail(user);
 		if (user.isSuperAdmin()) {
 			String token = jwtService.generateToken(
 					user.getId(),
