@@ -124,6 +124,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 					reject(response, "Your password was changed. Sign in again.");
 					return;
 				}
+				if (!principal.superAdmin() && !principal.emailVerified()) {
+					reject(response, "Please verify your email address before signing in.");
+					return;
+				}
 				// Signed out from another device (My profile → Sign-in and security)
 				java.util.UUID sessionId = jwtService.sessionId(token);
 				if (sessionId != null) {
