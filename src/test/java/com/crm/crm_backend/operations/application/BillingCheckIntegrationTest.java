@@ -107,7 +107,7 @@ class BillingCheckIntegrationTest extends BillingIntegrationTestBase {
 	}
 
 	private String patient(String insurance, String plan) throws Exception {
-		Map<String, Object> b = new HashMap<>(Map.of("firstName", "Maria", "lastName", "Test" + UUID.randomUUID().toString().substring(0, 6), "lifecycleStage", "PATIENT"));
+		Map<String, Object> b = new HashMap<>(Map.of("firstName", "Maria", "lastName", "Tester", "lifecycleStage", "PATIENT"));
 		b.put("insurancePayer", insurance);
 		b.put("insurancePlan", plan);
 		return call(owner, post("/api/v1/crm/patients"), b, 201).get("id").asText();

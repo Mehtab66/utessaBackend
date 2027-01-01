@@ -139,9 +139,9 @@ class ReferralFlowIntegrationTest extends BillingIntegrationTestBase {
 
 	JsonNode incoming() throws Exception {
 		return ok(post("/api/v1/crm/referrals"), """
-				{"patientFirstName":"Omar","patientLastName":"Reed%s","patientPhone":"512556%04d","direction":"INBOUND",
+				{"patientFirstName":"Omar","patientLastName":"Reed","patientPhone":"512556%04d","direction":"INBOUND",
 				 "referralPartnerId":"%s","serviceRequested":"New patient visit","officeFax":"(512) 555-0188"}
-				""".formatted(UUID.randomUUID().toString().substring(0, 4), (int) (Math.random() * 10000), partner));
+				""".formatted((int) (Math.random() * 10000), partner));
 	}
 
 	String status(UUID id) throws Exception {

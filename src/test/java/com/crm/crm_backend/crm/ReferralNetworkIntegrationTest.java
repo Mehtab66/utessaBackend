@@ -412,7 +412,7 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 	@Test
 	void bothSidesCanWorkAtTheSameMoment() throws Exception {
 		for (int i = 0; i < 6; i++) {
-			UUID mine = sent("Pat" + i, "Same", "1980-01-0" + (i + 1));
+			UUID mine = sent(new String[] { "Pam", "Pia", "Poe", "Pip", "Peg", "Pat" }[i], "Same", "1980-01-0" + (i + 1));
 			UUID theirs = other(mine);
 			CompletableFuture<Integer> one = CompletableFuture.supplyAsync(() -> quiet(b.owner(), R + "/" + theirs + "/steps/accept", "{}"));
 			CompletableFuture<Integer> two = CompletableFuture.supplyAsync(() -> quiet(a.owner(), R + "/" + mine + "/steps/cancel", "{\"reason\":\"Mistake\"}"));
@@ -694,7 +694,7 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		step(c, one, "send-utessa", "{}");
 		UUID toC = partner(a, c);
 		for (int i = 0; i < 4; i++) {
-			step(a, draft(a, toC, "In" + i, "Coming", "1981-01-0" + (i + 1)), "send-utessa", "{}");
+			step(a, draft(a, toC, new String[] { "Ira", "Ivy", "Ian", "Ida" }[i], "Coming", "1981-01-0" + (i + 1)), "send-utessa", "{}");
 		}
 		assertThat(ok(c.owner(), get(R).param("openOnly", "true"), null).size()).isEqualTo(3 + 4);
 	}
