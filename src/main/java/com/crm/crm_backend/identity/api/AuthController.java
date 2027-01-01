@@ -19,6 +19,7 @@ import com.crm.crm_backend.identity.api.dto.SignupRequest;
 import com.crm.crm_backend.identity.api.dto.SignupResponse;
 import com.crm.crm_backend.identity.api.dto.VerifyEmailRequest;
 import com.crm.crm_backend.identity.application.AuthService;
+import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.SessionCookieService;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 
@@ -128,6 +129,9 @@ public class AuthController {
 
 	@GetMapping("/me")
 	public MeResponse me(@AuthenticationPrincipal UserPrincipal principal) {
+		if (principal == null) {
+			throw ApiException.unauthorized("Sign in to continue.");
+		}
 		return authService.me(principal);
 	}
 

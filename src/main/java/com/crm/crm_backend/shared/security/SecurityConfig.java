@@ -51,6 +51,7 @@ public class SecurityConfig {
 						// Google Calendar change notices: no session; checked by channel id + secret channel token.
 						.requestMatchers(HttpMethod.POST, "/api/v1/calendar/google/push").permitAll()
 						.requestMatchers(HttpMethod.POST, "/api/v1/calendar/zoom/webhook").permitAll()
+						.requestMatchers(HttpMethod.GET, "/api/v1/auth/me").permitAll()
 						.requestMatchers(HttpMethod.POST,
 								"/api/v1/auth/signup",
 								"/api/v1/auth/login",
@@ -72,6 +73,11 @@ public class SecurityConfig {
 						.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 						.anyRequest().authenticated()
 				)
+				.exceptionHandling(ex -> ex.authenticationEntryPoint((request, response, authException) -> {
+					response.setStatus(401);
+					response.setContentType("application/json");
+					response.getWriter().write("{\"message\":\"Sign in to continue.\"}");
+				}))
 				.addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
 
 		return http.build();
