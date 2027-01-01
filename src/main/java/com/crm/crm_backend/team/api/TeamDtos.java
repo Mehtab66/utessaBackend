@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import com.crm.crm_backend.shared.validation.PersonName;
+
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -72,6 +74,10 @@ public final class TeamDtos {
 			@NotBlank(message = "Add your full name.")
 			@Size(max = 200, message = "Name is too long.")
 			String fullName,
+			@PersonName(required = false, field = "First name")
+			String firstName,
+			@PersonName(required = false, field = "Last name")
+			String lastName,
 			@NotBlank(message = "Use a password of at least 8 characters.")
 			@Size(min = 8, max = 64, message = "Use a password of at least 8 characters.")
 			String password) {

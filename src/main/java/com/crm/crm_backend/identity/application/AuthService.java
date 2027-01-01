@@ -29,6 +29,7 @@ import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
 import com.crm.crm_backend.organization.application.PracticeRoles;
 import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.validation.PersonNames;
 import com.crm.crm_backend.shared.security.AppProperties;
 import com.crm.crm_backend.shared.security.JwtService;
 import com.crm.crm_backend.shared.security.UserPrincipal;
@@ -106,7 +107,7 @@ public class AuthService {
 
 		User user = new User();
 		user.setEmail(email);
-		user.setFullName(request.fullName().trim());
+		user.setFullName(signupName(request));
 		user.setPasswordHash(passwordEncoder.encode(request.password()));
 		user.setPhone(digitsOnlyPhone(request.phone()));
 		user.setEmailVerified(false);
@@ -413,6 +414,15 @@ public class AuthService {
 			return null;
 		}
 		return value.trim();
+	}
+
+	private String signupName(SignupRequest request) {
+		if (request.firstName() != null || request.lastName() != null) {
+			String first = PersonNames.require(request.firstName(), true, "First name");
+			String last = PersonNames.require(request.lastName(), true, "Last name");
+			return PersonNames.compose(first, last);
+		}
+		return PersonNames.requireFullName(request.fullName(), "Name");
 	}
 
 	private String digitsOnlyPhone(String value) {

@@ -22,6 +22,7 @@ import com.crm.crm_backend.organization.domain.Organization;
 import com.crm.crm_backend.organization.infrastructure.MembershipRepository;
 import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 /**
  * The free account of an office that receives referrals. It opens the referral pages only and never ends. The office
@@ -66,7 +67,7 @@ public class FreeAccounts {
 		}
 		User user = new User();
 		user.setEmail(email.trim().toLowerCase());
-		user.setFullName(body.fullName().trim());
+		user.setFullName(PersonNames.requireFullName(body.fullName(), "Name"));
 		user.setPasswordHash(passwords.encode(body.password()));
 		user.setPhone(digitsOnlyPhone(body.phone()));
 		user.setEmailVerified(true);

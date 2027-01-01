@@ -1,5 +1,7 @@
 package com.crm.crm_backend.identity.api.dto;
 
+import com.crm.crm_backend.shared.validation.PersonName;
+
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
@@ -10,6 +12,12 @@ import jakarta.validation.constraints.Size;
 public record SignupRequest(
 		@NotBlank(message = "Add your full name.")
 		String fullName,
+
+		@PersonName(required = false, field = "First name")
+		String firstName,
+
+		@PersonName(required = false, field = "Last name")
+		String lastName,
 
 		@NotBlank(message = "Enter a valid work email.")
 		@Email(message = "Enter a valid work email.")

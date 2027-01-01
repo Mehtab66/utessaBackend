@@ -124,7 +124,7 @@ public final class NetworkDtos {
 
 	public record AccountBody(
 			@NotBlank(message = "Enter your practice name.") @Size(max = 255) String practiceName,
-			@NotBlank(message = "Enter your name.") @Size(max = 100) String fullName,
+			@NotBlank(message = "Enter your name.") @Size(max = 101) String fullName,
 			@NotBlank(message = "Use a password of at least 8 characters.") @Size(min = 8, max = 64, message = "Use a password of at least 8 characters.") String password,
 			@NotBlank(message = "Enter your phone number.") @Size(max = 40) String phone,
 			@Min(value = 1, message = "Choose your team size.") Integer teamSizeBand,

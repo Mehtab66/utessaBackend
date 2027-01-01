@@ -18,6 +18,7 @@ import com.crm.crm_backend.identity.domain.User;
 import com.crm.crm_backend.identity.infrastructure.UserRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -89,10 +90,7 @@ public class AccountService {
 	@Transactional
 	public Account update(UserPrincipal p, AccountUpdate r) {
 		User u = user(p);
-		String name = clean(r.fullName(), 150);
-		if (name == null) {
-			throw ApiException.badRequest("Enter your name.");
-		}
+		String name = PersonNames.requireFullName(r.fullName(), "Name");
 		String phone = clean(r.phone(), 50);
 		String pronouns = clean(r.pronouns(), 40);
 		List<String> changed = new ArrayList<>();

@@ -42,6 +42,7 @@ import com.crm.crm_backend.organization.infrastructure.OrganizationRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 import com.crm.crm_backend.team.api.TeamDtos.AcceptRequest;
 import com.crm.crm_backend.team.api.TeamDtos.AuditResponse;
 import com.crm.crm_backend.team.api.TeamDtos.InvitePreview;
@@ -207,7 +208,7 @@ public class TeamService {
 		Invitation inv = new Invitation();
 		inv.setOrganizationId(org);
 		inv.setEmail(email);
-		inv.setFullName(clean(r.fullName()));
+		inv.setFullName(r.fullName() == null || r.fullName().isBlank() ? null : PersonNames.requireFullName(r.fullName(), "Name"));
 		inv.setRole(role.base());
 		inv.setCustomRoleId(role.customId());
 		inv.setStaffMemberId(staffId);
@@ -441,7 +442,7 @@ public class TeamService {
 			user.setEmail(inv.getEmail());
 		}
 		// Opening the emailed link proves the person owns the address.
-		user.setFullName(r.fullName().trim());
+		user.setFullName(acceptName(r));
 		user.setPasswordHash(passwordEncoder.encode(r.password()));
 		user.setEmailVerified(true);
 		user = users.saveAndFlush(user);
@@ -599,6 +600,15 @@ public class TeamService {
 
 	private static String clean(String v) {
 		return v == null || v.isBlank() ? null : v.trim();
+	}
+
+	private static String acceptName(AcceptRequest r) {
+		if (r.firstName() != null || r.lastName() != null) {
+			String first = PersonNames.require(r.firstName(), true, "First name");
+			String last = PersonNames.require(r.lastName(), true, "Last name");
+			return PersonNames.compose(first, last);
+		}
+		return PersonNames.requireFullName(r.fullName(), "Name");
 	}
 
 	private String newToken() {
