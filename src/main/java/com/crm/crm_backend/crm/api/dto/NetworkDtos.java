@@ -126,7 +126,7 @@ public final class NetworkDtos {
 			@NotBlank(message = "Enter your practice name.") @Size(max = 255) String practiceName,
 			@NotBlank(message = "Enter your name.") @Size(max = 100) String fullName,
 			@NotBlank(message = "Use a password of at least 8 characters.") @Size(min = 8, max = 64, message = "Use a password of at least 8 characters.") String password,
-			@Size(max = 40) String phone,
+			@NotBlank(message = "Enter your phone number.") @Size(max = 40) String phone,
 			@Min(value = 1, message = "Choose your team size.") Integer teamSizeBand,
 			@AssertTrue(message = "Accept the terms and BAA to create your account.") boolean termsAccepted) {
 	}

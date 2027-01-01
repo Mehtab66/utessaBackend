@@ -43,6 +43,14 @@ class SignupPhoneAndResendIntegrationTest extends BillingIntegrationTestBase {
 	}
 
 	@Test
+	void signupRejectsAMissingPhoneNumber() throws Exception {
+		String email = "phone-missing-" + UUID.randomUUID() + "@example.test";
+		mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
+				.content(signupBody(email, null)))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
 	void signupAcceptsADigitsOnlyPhoneNumber() throws Exception {
 		String email = "phone-digits-" + UUID.randomUUID() + "@example.test";
 		mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
@@ -54,7 +62,7 @@ class SignupPhoneAndResendIntegrationTest extends BillingIntegrationTestBase {
 	void resendIsBlockedUntilTheCooldownExpires() throws Exception {
 		String email = "resend-" + UUID.randomUUID() + "@example.test";
 		mvc.perform(post("/api/v1/auth/signup").contentType(MediaType.APPLICATION_JSON)
-				.content(signupBody(email, null)))
+				.content(signupBody(email, "5551234567")))
 				.andExpect(status().isCreated());
 
 		mvc.perform(post("/api/v1/auth/resend-code").contentType(MediaType.APPLICATION_JSON)

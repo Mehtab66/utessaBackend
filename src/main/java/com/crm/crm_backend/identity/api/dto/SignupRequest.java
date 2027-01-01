@@ -26,6 +26,7 @@ public record SignupRequest(
 		@Min(value = 1, message = "Choose your team size.")
 		Integer teamSizeBand,
 
+		@NotBlank(message = "Enter your phone number.")
 		String phone,
 
 		@AssertTrue(message = "Accept the terms and BAA to create your account.")

@@ -418,7 +418,7 @@ public class AuthService {
 	private String digitsOnlyPhone(String value) {
 		String phone = blankToNull(value);
 		if (phone == null) {
-			return null;
+			throw ApiException.badRequest("Enter your phone number.");
 		}
 		if (!phone.chars().allMatch(Character::isDigit)) {
 			throw ApiException.badRequest("Phone number can only contain digits.");

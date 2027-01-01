@@ -486,7 +486,7 @@ class ReferralNetworkIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(status(a, mine)).isEqualTo("DELIVERED");
 		assertThat(detail(a, mine).path("link").path("needsAccount").asBoolean()).isTrue();
 
-		String body = "{\"practiceName\":\"Skin Care PLLC\",\"fullName\":\"Sam Lee\",\"password\":\"Long-enough-1\",\"phone\":\"212 555 0123\",\"teamSizeBand\":18,\"termsAccepted\":true}";
+		String body = "{\"practiceName\":\"Skin Care PLLC\",\"fullName\":\"Sam Lee\",\"password\":\"Long-enough-1\",\"phone\":\"2125550123\",\"teamSizeBand\":18,\"termsAccepted\":true}";
 		refused(401, null, post(PUB + "/shared/account"), body);
 		refused(400, session, post(PUB + "/shared/account"), body.replace("true", "false"));
 		MockHttpServletResponse made = call(session, post(PUB + "/shared/account"), body);
