@@ -68,7 +68,7 @@ public class FreeAccounts {
 		user.setEmail(email.trim().toLowerCase());
 		user.setFullName(body.fullName().trim());
 		user.setPasswordHash(passwords.encode(body.password()));
-		user.setPhone(CrmSupport.clean(body.phone()));
+		user.setPhone(digitsOnlyPhone(body.phone()));
 		user.setEmailVerified(true);
 		user.setPlatformRole(PlatformRole.NONE);
 		users.saveAndFlush(user);
@@ -92,5 +92,16 @@ public class FreeAccounts {
 		m.setRole(OrgRole.OWNER);
 		memberships.saveAndFlush(m);
 		return auth.sessionFor(user);
+	}
+
+	private static String digitsOnlyPhone(String value) {
+		String phone = CrmSupport.clean(value);
+		if (phone == null) {
+			return null;
+		}
+		if (!phone.chars().allMatch(Character::isDigit)) {
+			throw ApiException.badRequest("Phone number can only contain digits.");
+		}
+		return phone;
 	}
 }

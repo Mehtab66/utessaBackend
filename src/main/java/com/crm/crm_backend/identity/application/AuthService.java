@@ -108,7 +108,7 @@ public class AuthService {
 		user.setEmail(email);
 		user.setFullName(request.fullName().trim());
 		user.setPasswordHash(passwordEncoder.encode(request.password()));
-		user.setPhone(blankToNull(request.phone()));
+		user.setPhone(digitsOnlyPhone(request.phone()));
 		user.setEmailVerified(false);
 		user.setPlatformRole(PlatformRole.NONE);
 		userRepository.save(user);
@@ -413,5 +413,16 @@ public class AuthService {
 			return null;
 		}
 		return value.trim();
+	}
+
+	private String digitsOnlyPhone(String value) {
+		String phone = blankToNull(value);
+		if (phone == null) {
+			return null;
+		}
+		if (!phone.chars().allMatch(Character::isDigit)) {
+			throw ApiException.badRequest("Phone number can only contain digits.");
+		}
+		return phone;
 	}
 }
