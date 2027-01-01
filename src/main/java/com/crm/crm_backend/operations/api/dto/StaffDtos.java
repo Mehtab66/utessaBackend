@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.crm.crm_backend.operations.domain.EmploymentStatus;
+import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -17,9 +18,9 @@ public final class StaffDtos {
 	}
 
 	public record StaffRequest(
-			@NotBlank @Size(max = 100) String firstName,
+			@PersonName(field = "First name") String firstName,
 			@Size(max = 100) String middleName,
-			@NotBlank @Size(max = 100) String lastName,
+			@PersonName(field = "Last name") String lastName,
 			@Size(max = 100) String preferredName,
 			LocalDate dateOfBirth,
 			@Size(max = 255) String languages,

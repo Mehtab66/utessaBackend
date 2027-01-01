@@ -55,6 +55,7 @@ import com.crm.crm_backend.operations.infrastructure.StaffMemberRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 /**
  * The incoming-call workflow from the wireframe: recognise the caller, document the call,
@@ -114,9 +115,11 @@ public class CallFlowService {
 	@Transactional(readOnly = true)
 	public List<PatientResponse> matchByIdentity(UserPrincipal principal, String first, String last, LocalDate dob) {
 		support.require(principal, "calls");
-		String f = lower(first);
-		String l = lower(last);
-		if (f == null || l == null || dob == null) {
+		String firstName = PersonNames.require(first, true, "First name");
+		String lastName = PersonNames.require(last, true, "Last name");
+		String f = lower(firstName);
+		String l = lower(lastName);
+		if (dob == null) {
 			throw ApiException.badRequest("Enter first name, last name and date of birth.");
 		}
 		return patientRepository.findByOrganizationIdOrderByCreatedAtDesc(support.orgId()).stream()

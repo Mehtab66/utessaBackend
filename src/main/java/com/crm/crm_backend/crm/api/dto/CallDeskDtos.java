@@ -14,6 +14,8 @@ import com.crm.crm_backend.crm.api.dto.TaskDtos.TaskResponse;
 import com.crm.crm_backend.crm.domain.LeadStatus;
 import com.crm.crm_backend.crm.domain.Priority;
 
+import com.crm.crm_backend.shared.validation.PersonName;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -45,8 +47,8 @@ public final class CallDeskDtos {
 	}
 
 	public record NewCallerInfo(
-			@NotBlank(message = "Caller first name is required.") @Size(max = 100) String firstName,
-			@Size(max = 100) String lastName,
+			@PersonName(field = "First name") String firstName,
+			@PersonName(required = false, field = "Last name") String lastName,
 			@Size(max = 255) String email,
 			LocalDate dateOfBirth,
 			String reasonForVisit,

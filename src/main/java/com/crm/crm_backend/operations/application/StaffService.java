@@ -17,6 +17,7 @@ import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.shared.tenant.TenantContext;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 @Service
 public class StaffService {
@@ -84,9 +85,9 @@ public class StaffService {
 	}
 
 	private void apply(StaffMember m, StaffRequest r, boolean forceProvider) {
-		m.setFirstName(r.firstName().trim());
+		m.setFirstName(PersonNames.require(r.firstName(), true, "First name"));
 		m.setMiddleName(blankToNull(r.middleName()));
-		m.setLastName(r.lastName().trim());
+		m.setLastName(PersonNames.require(r.lastName(), true, "Last name"));
 		m.setPreferredName(blankToNull(r.preferredName()));
 		m.setDateOfBirth(r.dateOfBirth());
 		m.setLanguages(blankToNull(r.languages()));

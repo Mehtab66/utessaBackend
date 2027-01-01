@@ -36,6 +36,7 @@ import com.crm.crm_backend.crm.infrastructure.ReferralPartnerRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 /**
  * Referral partners and the referral record itself: create, edit, list and the one place that changes a
@@ -495,13 +496,13 @@ public class ReferralService {
 		if (request.patientId() != null) {
 			return support.requirePatient(request.patientId());
 		}
-		String first = CrmSupport.clean(request.patientFirstName());
-		if (first == null || CrmSupport.normalizePhone(request.patientPhone()) == null) {
+		String first = PersonNames.require(request.patientFirstName(), true, "First name");
+		if (CrmSupport.normalizePhone(request.patientPhone()) == null) {
 			throw ApiException.badRequest("Select an existing patient, or enter the referred patient's first name and phone.");
 		}
 		// Re-use an existing record when the phone number already belongs to someone.
 		List<Patient> existing = patientRepository.findByPhone(support.orgId(), CrmSupport.normalizePhone(request.patientPhone()));
-		String lastName = CrmSupport.clean(request.patientLastName());
+		String lastName = PersonNames.require(request.patientLastName(), false, "Last name");
 		for (Patient p : existing) {
 			if (p.getFirstName() != null && p.getFirstName().equalsIgnoreCase(first)
 					&& Objects.equals(lower(p.getLastName()), lower(lastName))

@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.crm.crm_backend.crm.api.dto.ActivityDtos.ActivityResponse;
 import com.crm.crm_backend.crm.api.dto.AppointmentDtos.AppointmentResponse;
 import com.crm.crm_backend.crm.api.dto.PatientDtos.PatientResponse;
+import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -45,8 +46,8 @@ public final class CallFlowDtos {
 	public record IntakeRequest(
 			@NotBlank String mode,
 			@NotBlank(message = "Phone number is required.") @Size(max = 50) String phone,
-			@NotBlank(message = "First name is required.") @Size(max = 100) String firstName,
-			@NotBlank(message = "Last name is required.") @Size(max = 100) String lastName,
+			@PersonName(field = "First name") String firstName,
+			@PersonName(required = false, field = "Last name") String lastName,
 			LocalDate dateOfBirth,
 			@Size(max = 30) String gender,
 			@Size(max = 50) String preferredLanguage,
@@ -136,8 +137,8 @@ public final class CallFlowDtos {
 	}
 
 	public record RecallImportRow(
-			@Size(max = 100) String firstName,
-			@Size(max = 100) String lastName,
+			@PersonName(required = false, field = "First name") String firstName,
+			@PersonName(required = false, field = "Last name") String lastName,
 			LocalDate dateOfBirth,
 			@Size(max = 50) String phone,
 			@Size(max = 100) String mrn,

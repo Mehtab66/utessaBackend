@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.UUID;
 
 import com.crm.crm_backend.crm.domain.ReferralStatus;
+import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
@@ -118,8 +119,8 @@ public final class OutsideDtos {
 
 	/** Field names match the referral form, so staff start from what the sender typed. */
 	public record WebReferral(
-			@NotBlank(message = "Enter the patient's first name.") @Size(max = 100) String patientFirstName,
-			@NotBlank(message = "Enter the patient's last name.") @Size(max = 100) String patientLastName,
+			@PersonName(field = "First name") String patientFirstName,
+			@PersonName(field = "Last name") String patientLastName,
 			@NotNull(message = "Enter the patient's date of birth.") LocalDate patientDateOfBirth,
 			@NotBlank(message = "Enter the patient's phone.") @Size(max = 50) String patientPhone,
 			@Size(max = 150) String insurancePayer,

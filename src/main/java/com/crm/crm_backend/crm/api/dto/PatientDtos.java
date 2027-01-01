@@ -8,13 +8,13 @@ import java.util.UUID;
 import com.crm.crm_backend.crm.domain.LeadStatus;
 import com.crm.crm_backend.crm.domain.Lifecycle;
 import com.crm.crm_backend.crm.domain.Priority;
+import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public final class PatientDtos {
@@ -23,11 +23,10 @@ public final class PatientDtos {
 	}
 
 	public record PatientRequest(
-			@NotBlank(message = "First name is required.")
-			@Size(max = 100)
-			@Pattern(regexp = "^\\s*[A-Za-z]+(?:[ '\\-][A-Za-z]+)*\\s*$", message = "First name can only contain letters.")
+			@PersonName(field = "First name")
 			String firstName,
-			@NotBlank(message = "Last name is required.") @Size(max = 100) String lastName,
+			@PersonName(required = false, field = "Last name")
+			String lastName,
 			@Size(max = 100) String preferredName,
 			LocalDate dateOfBirth,
 			@Size(max = 30) String gender,

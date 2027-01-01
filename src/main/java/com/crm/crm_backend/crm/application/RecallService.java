@@ -35,6 +35,7 @@ import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.RecallRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 /** No-shows & cancellations call list: build it (automatically or from a file), work it, rebook. */
 @Service
@@ -178,13 +179,20 @@ public class RecallService {
 		int rowNo = 1;
 		for (RecallImportRow row : req.rows()) {
 			rowNo++;
-			String first = CrmSupport.clean(row.firstName());
-			String last = CrmSupport.clean(row.lastName());
-			if (first == null || last == null || row.missedAt() == null
+			String first = PersonNames.normalize(row.firstName());
+			String last = PersonNames.normalize(row.lastName());
+			if (first.isEmpty() || last.isEmpty() || row.missedAt() == null
 					|| (CrmSupport.normalizePhone(row.phone()) == null && row.dateOfBirth() == null)) {
 				invalid++;
 				if (messages.size() < 20) {
 					messages.add("Row " + rowNo + ": needs first name, last name, visit date and a phone or date of birth.");
+				}
+				continue;
+			}
+			if (!PersonNames.isValid(first, true) || !PersonNames.isValid(last, true)) {
+				invalid++;
+				if (messages.size() < 20) {
+					messages.add("Row " + rowNo + ": first name and last name must be valid names.");
 				}
 				continue;
 			}

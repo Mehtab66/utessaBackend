@@ -44,6 +44,7 @@ import com.crm.crm_backend.crm.infrastructure.PatientRepository;
 import com.crm.crm_backend.crm.infrastructure.ReferralRepository;
 import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.UserPrincipal;
+import com.crm.crm_backend.shared.validation.PersonNames;
 
 import jakarta.persistence.criteria.Predicate;
 
@@ -193,12 +194,14 @@ public class PatientService {
 		List<PatientRequest> rows = request.rows();
 		for (int i = 0; i < rows.size(); i++) {
 			PatientRequest r = rows.get(i);
-			if (r == null || CrmSupport.clean(r.firstName()) == null) {
+			if (r == null || PersonNames.normalize(r.firstName()).isEmpty()) {
 				skipped.add("Row " + (i + 1) + ": first name missing");
 				continue;
 			}
-			if (CrmSupport.clean(r.lastName()) == null) {
-				skipped.add("Row " + (i + 1) + ": last name missing");
+			String firstError = PersonNames.error(r.firstName(), true, "First name");
+			String lastError = PersonNames.error(r.lastName(), false, "Last name");
+			if (!firstError.isEmpty() || !lastError.isEmpty()) {
+				skipped.add("Row " + (i + 1) + ": " + (!firstError.isEmpty() ? firstError : lastError));
 				continue;
 			}
 			if (request.skipDuplicates()) {
@@ -631,13 +634,11 @@ public class PatientService {
 	}
 
 	private void apply(Patient p, PatientRequest r) {
-		String firstName = r.firstName().trim();
-		if (!firstName.matches("^[A-Za-z]+(?:[ '\\-][A-Za-z]+)*$")) {
-			throw ApiException.badRequest("First name can only contain letters.");
-		}
+		String firstName = PersonNames.require(r.firstName(), true, "First name");
+		String lastName = PersonNames.require(r.lastName(), false, "Last name");
 		p.setFirstName(firstName);
-		p.setLastName(CrmSupport.clean(r.lastName()));
-		p.setFullName(CrmSupport.joinName(r.firstName(), r.lastName()));
+		p.setLastName(lastName);
+		p.setFullName(CrmSupport.joinName(firstName, lastName));
 		p.setPreferredName(CrmSupport.clean(r.preferredName()));
 		p.setDateOfBirth(r.dateOfBirth());
 		if (r.dateOfBirth() != null && r.dateOfBirth().isAfter(LocalDate.now())) {

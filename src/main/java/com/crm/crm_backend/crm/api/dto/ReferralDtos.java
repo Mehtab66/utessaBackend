@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.crm.domain.ReferralStatus;
+import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Max;
@@ -72,8 +73,8 @@ public final class ReferralDtos {
 	/** Either patientId, or the new-patient fields (patientFirstName + phone) must be supplied. */
 	public record ReferralRequest(
 			UUID patientId,
-			@Size(max = 100) String patientFirstName,
-			@Size(max = 100) String patientLastName,
+			@PersonName(required = false, field = "First name") String patientFirstName,
+			@PersonName(required = false, field = "Last name") String patientLastName,
 			@Size(max = 50) String patientPhone,
 			@Size(max = 255) String patientEmail,
 			LocalDate patientDateOfBirth,
