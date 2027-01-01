@@ -24,7 +24,13 @@ public class SessionCookieService {
 	}
 
 	public ResponseCookie create(String token) {
-		return base(token, appProperties.jwt().expirationMs() / 1000).build();
+		return create(token, true);
+	}
+
+	/** Remember-me keeps the cookie after the browser closes; otherwise it is a session cookie. */
+	public ResponseCookie create(String token, boolean rememberMe) {
+		long maxAge = rememberMe ? appProperties.jwt().expirationMs() / 1000 : -1;
+		return base(token, maxAge).build();
 	}
 
 	public ResponseCookie clear() {

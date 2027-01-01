@@ -5,6 +5,10 @@ import jakarta.validation.constraints.NotBlank;
 
 public record LoginRequest(
 		@NotBlank @Email String email,
-		@NotBlank String password
+		@NotBlank String password,
+		Boolean rememberMe
 ) {
+	public boolean remember() {
+		return Boolean.TRUE.equals(rememberMe);
+	}
 }

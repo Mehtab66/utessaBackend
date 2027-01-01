@@ -95,7 +95,10 @@ public class AuthController {
 	public record TwoStepRequired(boolean twoStepRequired, String ticket) {
 	}
 
-	public record TwoStepLogin(String ticket, String code) {
+	public record TwoStepLogin(String ticket, String code, Boolean rememberMe) {
+		boolean remember() {
+			return Boolean.TRUE.equals(rememberMe);
+		}
 	}
 
 	@PostMapping("/login")
@@ -104,12 +107,14 @@ public class AuthController {
 		if (r.twoStepTicket() != null) {
 			return ResponseEntity.ok(new TwoStepRequired(true, r.twoStepTicket()));
 		}
-		return withSession(r.auth());
+		return withSession(r.auth(), request.remember());
 	}
 
 	@PostMapping("/login/two-step")
 	public ResponseEntity<AuthResponse> loginTwoStep(@RequestBody TwoStepLogin request) {
-		return withSession(authService.completeTwoStep(request == null ? null : request.ticket(), request == null ? null : request.code()));
+		return withSession(
+				authService.completeTwoStep(request == null ? null : request.ticket(), request == null ? null : request.code()),
+				request != null && request.remember());
 	}
 
 	@PostMapping("/logout")
@@ -148,10 +153,14 @@ public class AuthController {
 	}
 
 	private ResponseEntity<AuthResponse> withSession(AuthResponse auth) {
+		return withSession(auth, true);
+	}
+
+	private ResponseEntity<AuthResponse> withSession(AuthResponse auth, boolean rememberMe) {
 		// Keep token out of browser JS; session lives in HttpOnly cookie.
 		AuthResponse body = new AuthResponse(null, auth.user());
 		return ResponseEntity.ok()
-				.header(HttpHeaders.SET_COOKIE, sessionCookieService.create(auth.token()).toString())
+				.header(HttpHeaders.SET_COOKIE, sessionCookieService.create(auth.token(), rememberMe).toString())
 				.body(body);
 	}
 }
