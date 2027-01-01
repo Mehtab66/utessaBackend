@@ -55,11 +55,13 @@ public class SubscriptionService {
 	private final SubscriptionSyncService sync;
 	private final OrganizationSubscriptionRepository subscriptions;
 	private final BillingQueryService queries;
+	private final InvoiceSyncService invoiceSync;
 	private final TransactionTemplate tx;
 
 	public SubscriptionService(BillingAccess access, PricingCatalog catalog, StripeGateway gateway, StripeProperties props,
 			IdempotencyService idempotency, BillingCustomerService customers, SubscriptionSyncService sync,
-			OrganizationSubscriptionRepository subscriptions, BillingQueryService queries, PlatformTransactionManager txManager) {
+			OrganizationSubscriptionRepository subscriptions, BillingQueryService queries, InvoiceSyncService invoiceSync,
+			PlatformTransactionManager txManager) {
 		this.access = access;
 		this.catalog = catalog;
 		this.gateway = gateway;
@@ -69,6 +71,7 @@ public class SubscriptionService {
 		this.sync = sync;
 		this.subscriptions = subscriptions;
 		this.queries = queries;
+		this.invoiceSync = invoiceSync;
 		this.tx = new TransactionTemplate(txManager);
 	}
 
@@ -108,7 +111,7 @@ public class SubscriptionService {
 							.setBillingAddressCollection(SessionCreateParams.BillingAddressCollection.AUTO)
 							.setSubscriptionData(data.build())
 							.setSuccessUrl(base + "/app/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}")
-							.setCancelUrl(base + "/app/billing?checkout=cancelled");
+							.setCancelUrl(base + "/app/billing?checkout=cancelled&plans=1");
 					for (String key : normalized.modules()) {
 						BillingModule module = BillingModule.fromKey(key).orElseThrow();
 						params.addLineItem(SessionCreateParams.LineItem.builder()
@@ -169,6 +172,7 @@ public class SubscriptionService {
 			if (outcome == SubscriptionSyncService.Outcome.DUPLICATE) {
 				log.error("Checkout {} produced a second subscription {} for organization {}", sessionId, s.getId(), orgId);
 			}
+			invoiceSync.refreshFromStripe(orgId);
 		} else if ("expired".equals(status)) {
 			clearPendingCheckout(orgId, sessionId);
 		}

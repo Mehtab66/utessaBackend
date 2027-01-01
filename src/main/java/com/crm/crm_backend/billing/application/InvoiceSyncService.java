@@ -25,13 +25,34 @@ public class InvoiceSyncService {
 
 	private final SubscriptionInvoiceRepository invoices;
 	private final OrganizationSubscriptionRepository subscriptions;
+	private final StripeGateway gateway;
 	private final TransactionTemplate tx;
 
 	public InvoiceSyncService(SubscriptionInvoiceRepository invoices, OrganizationSubscriptionRepository subscriptions,
-			PlatformTransactionManager txManager) {
+			StripeGateway gateway, PlatformTransactionManager txManager) {
 		this.invoices = invoices;
 		this.subscriptions = subscriptions;
+		this.gateway = gateway;
 		this.tx = new TransactionTemplate(txManager);
+	}
+
+	/**
+	 * Pulls the customer's latest invoices from Stripe so the Billing page still lists paid
+	 * invoices when a webhook was missed.
+	 */
+	public void refreshFromStripe(UUID organizationId) {
+		OrganizationSubscription row = subscriptions.findByOrganizationId(organizationId).orElse(null);
+		if (row == null || row.getStripeCustomerId() == null || row.getStripeCustomerId().isBlank()) {
+			return;
+		}
+		try {
+			java.util.List<Invoice> latest = gateway.listInvoices(row.getStripeCustomerId(), 24);
+			if (latest != null) {
+				latest.forEach(this::upsert);
+			}
+		} catch (RuntimeException ignored) {
+			// Keep the invoices already stored locally if Stripe cannot be reached.
+		}
 	}
 
 	/** The organization an invoice belongs to (by its Stripe customer). */

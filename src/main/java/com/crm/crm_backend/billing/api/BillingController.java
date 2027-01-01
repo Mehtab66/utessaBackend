@@ -2,6 +2,7 @@ package com.crm.crm_backend.billing.api;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -74,20 +75,47 @@ public class BillingController {
 		return paymentMethods.current(principal);
 	}
 
+	/** Every saved card: masked number, cardholder name, expiry, and which one is the default. */
+	@GetMapping("/payment-methods")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodsResponse paymentMethods(
+			@AuthenticationPrincipal UserPrincipal principal) {
+		return paymentMethods.list(principal);
+	}
+
 	/** Starts a Stripe page where the customer enters a new card. */
 	@PostMapping("/payment-method/setup")
 	public com.crm.crm_backend.billing.api.dto.BillingDtos.SetupSessionResponse startCardUpdate(
 			@AuthenticationPrincipal UserPrincipal principal,
-			@RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String idempotencyKey) {
-		return paymentMethods.startUpdate(principal, idempotencyKey);
+			@RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String idempotencyKey,
+			@RequestBody(required = false) com.crm.crm_backend.billing.api.dto.BillingDtos.SetupCardRequest request) {
+		return paymentMethods.startUpdate(principal, idempotencyKey,
+				request == null ? null : request.replacePaymentMethodId());
 	}
 
-	/** Called when Stripe sends the customer back; makes the new card the default. */
+	/** Called when Stripe sends the customer back; saves the new card. */
 	@PostMapping("/payment-method/confirm")
 	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodResponse confirmCardUpdate(
 			@AuthenticationPrincipal UserPrincipal principal,
 			@RequestBody com.crm.crm_backend.billing.api.dto.BillingDtos.ConfirmCardRequest request) {
 		return paymentMethods.confirmUpdate(principal, request == null ? null : request.sessionId());
+	}
+
+	/** Makes a saved card the one used for the next payment. */
+	@PostMapping("/payment-methods/{paymentMethodId}/default")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodsResponse makeDefaultCard(
+			@AuthenticationPrincipal UserPrincipal principal,
+			@PathVariable String paymentMethodId,
+			@RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String idempotencyKey) {
+		return paymentMethods.makeDefault(principal, paymentMethodId, idempotencyKey);
+	}
+
+	/** Removes a saved card. The last card on an active subscription is kept. */
+	@DeleteMapping("/payment-methods/{paymentMethodId}")
+	public com.crm.crm_backend.billing.api.dto.BillingDtos.PaymentMethodsResponse removeCard(
+			@AuthenticationPrincipal UserPrincipal principal,
+			@PathVariable String paymentMethodId,
+			@RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String idempotencyKey) {
+		return paymentMethods.remove(principal, paymentMethodId, idempotencyKey);
 	}
 
 	/** What the caller's practice may use right now (any member; drives what the app shows). */

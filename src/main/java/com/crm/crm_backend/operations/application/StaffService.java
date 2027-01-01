@@ -17,6 +17,7 @@ import com.crm.crm_backend.shared.exception.ApiException;
 import com.crm.crm_backend.shared.security.RoleGuard;
 import com.crm.crm_backend.shared.security.UserPrincipal;
 import com.crm.crm_backend.shared.tenant.TenantContext;
+import com.crm.crm_backend.shared.validation.ContactChecks;
 import com.crm.crm_backend.shared.validation.PersonNames;
 
 @Service
@@ -88,6 +89,25 @@ public class StaffService {
 		m.setFirstName(PersonNames.require(r.firstName(), true, "First name"));
 		m.setMiddleName(blankToNull(r.middleName()));
 		m.setLastName(PersonNames.require(r.lastName(), true, "Last name"));
+		List<String> problems = new ArrayList<>();
+		addProblem(problems, ContactChecks.zipError(r.zip(), false, "ZIP"));
+		addProblem(problems, ContactChecks.phoneError(r.homePhone(), false, "Home phone", false));
+		addProblem(problems, ContactChecks.phoneError(r.mobilePhone(), false, "Mobile phone", false));
+		addProblem(problems, ContactChecks.phoneError(r.workPhone(), false, "Work phone", true));
+		addProblem(problems, ContactChecks.phoneError(r.emergencyPhone(), false, "Emergency phone", false));
+		addProblem(problems, ContactChecks.emailError(r.personalEmail(), false, "Personal email"));
+		addProblem(problems, ContactChecks.emailError(r.email(), false, "Work email"));
+		addProblem(problems, ContactChecks.dateOfBirthError(r.dateOfBirth(), "Date of birth"));
+		addProblem(problems, ContactChecks.joiningDateError(r.startDate(), false, forceProvider ? "Start date" : "Joining date"));
+		addProblem(problems, ContactChecks.expiryDateError(r.licenseExpiresOn(), "License expiry"));
+		addProblem(problems, ContactChecks.expiryDateError(r.deaExpiresOn(), "DEA expiry"));
+		addProblem(problems, ContactChecks.expiryDateError(r.boardExpiresOn(), "Board certification expiry"));
+		addProblem(problems, ContactChecks.fteError(r.fte(), "FTE"));
+		addProblem(problems, ContactChecks.hoursError(r.hoursPerWeek(), "Scheduled hours / week"));
+		addProblem(problems, ContactChecks.payError(r.payRate(), "Base pay / rate"));
+		if (!problems.isEmpty()) {
+			throw ApiException.badRequest(String.join(" ", problems));
+		}
 		m.setPreferredName(blankToNull(r.preferredName()));
 		m.setDateOfBirth(r.dateOfBirth());
 		m.setLanguages(blankToNull(r.languages()));
@@ -171,6 +191,12 @@ public class StaffService {
 				m.getCredentialsJson() == null ? List.of() : m.getCredentialsJson(),
 				m.getCreatedAt(), m.getUpdatedAt(), RequiredDocuments.of(m)
 		);
+	}
+
+	private static void addProblem(List<String> problems, String message) {
+		if (message != null && !message.isEmpty()) {
+			problems.add(message);
+		}
 	}
 
 	private String blankToNull(String value) {

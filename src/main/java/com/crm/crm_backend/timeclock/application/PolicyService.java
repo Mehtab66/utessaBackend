@@ -81,6 +81,7 @@ public class PolicyService {
 				.filter(t -> types.stream().noneMatch(x -> PolicyResolver.norm(x).equals(PolicyResolver.norm(t))))
 				.forEach(types::add);
 		List<RoleOption> roleOptions = roles.list(org).stream().filter(r -> !r.hidden())
+				.filter(r -> support.tracksTime(org, r.base()))
 				.map(r -> new RoleOption(r.key(), roleNames.getOrDefault(r.key(), r.name()))).toList();
 		return new PoliciesView(list.stream().map(x -> view(x, counts.getOrDefault(x.getId(), 0L).intValue())).toList(), people,
 				List.copyOf(types), roleOptions, support.isAdmin(p));

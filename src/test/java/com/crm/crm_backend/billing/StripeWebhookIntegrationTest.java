@@ -94,6 +94,7 @@ class StripeWebhookIntegrationTest extends BillingIntegrationTestBase {
 		assertThat(row.getPaidBillingStartedAt()).isNotNull();
 		List<SubscriptionItem> live = items.findBySubscriptionIdAndStatusIn(row.getId(), List.of(SubscriptionItemStatus.ACTIVE));
 		assertThat(live).extracting(SubscriptionItem::getModuleKey).containsExactlyInAnyOrder("crm", "seat");
+		assertThat(organizations.findById(org).orElseThrow().getEnabledServices()).contains("crm");
 		assertThat(live).filteredOn(SubscriptionItem::isSeat).extracting(SubscriptionItem::getQuantity).containsExactly(3);
 		assertThat(events.findByStripeEventId(eventId).orElseThrow().getProcessingStatus()).isEqualTo(WebhookProcessingStatus.PROCESSED);
 	}
@@ -153,6 +154,19 @@ class StripeWebhookIntegrationTest extends BillingIntegrationTestBase {
 	}
 
 	@Test
+	void aPaidModuleIsTurnedOnForThePractice() {
+		var practice = organizations.findById(org).orElseThrow();
+		practice.setEnabledServices(new java.util.HashSet<>(java.util.Set.of("crm")));
+		organizations.saveAndFlush(practice);
+
+		when(gateway.retrieveSubscription(subscriptionId)).thenReturn(subscriptionWithProjects());
+		String payload = event("evt_it_" + UUID.randomUUID(), "customer.subscription.updated", subscriptionId, "subscription", false);
+		webhooks.receive(bytes(payload), sign(payload, now()));
+
+		assertThat(organizations.findById(org).orElseThrow().getEnabledServices()).contains("crm", "pm");
+	}
+
+	@Test
 	void liveModeEventIsIgnoredWithATestKey() {
 		String payload = event("evt_it_" + UUID.randomUUID(), "customer.subscription.updated", subscriptionId, "subscription", true);
 		assertThat(webhooks.receive(bytes(payload), sign(payload, now()))).isEqualTo(StripeWebhookService.Outcome.IGNORED);
@@ -175,6 +189,24 @@ class StripeWebhookIntegrationTest extends BillingIntegrationTestBase {
 				""".formatted(subscriptionId, status, customerId, org, subscriptionId, start, end,
 				BillingTestData.priceId("crm", BillingInterval.MONTHLY), subscriptionId, seats, start, end,
 				BillingTestData.priceId("seat", BillingInterval.MONTHLY));
+		return ApiResource.GSON.fromJson(json, Subscription.class);
+	}
+
+	private Subscription subscriptionWithProjects() {
+		long start = now() - 86400;
+		long end = start + 30 * 86400;
+		String json = """
+				{"id":"%s","object":"subscription","status":"active","customer":"%s","cancel_at_period_end":false,
+				 "metadata":{"organization_id":"%s"},
+				 "items":{"object":"list","data":[
+				   {"id":"si_crm_%s","object":"subscription_item","quantity":1,"current_period_start":%d,"current_period_end":%d,
+				    "price":{"id":"%s","object":"price","currency":"usd","unit_amount":3000,"recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"}}},
+				   {"id":"si_pm_%s","object":"subscription_item","quantity":1,"current_period_start":%d,"current_period_end":%d,
+				    "price":{"id":"%s","object":"price","currency":"usd","unit_amount":5000,"recurring":{"interval":"month","interval_count":1,"usage_type":"licensed"}}}
+				 ]}}
+				""".formatted(subscriptionId, customerId, org, subscriptionId, start, end,
+				BillingTestData.priceId("crm", BillingInterval.MONTHLY), subscriptionId, start, end,
+				BillingTestData.priceId("pm", BillingInterval.MONTHLY));
 		return ApiResource.GSON.fromJson(json, Subscription.class);
 	}
 

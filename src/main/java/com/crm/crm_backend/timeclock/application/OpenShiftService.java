@@ -595,6 +595,9 @@ public class OpenShiftService {
 		o.setNote(TcSupport.clean(req.note(), 500));
 		Set<String> known = roles.labels(org).keySet();
 		List<String> keys = req.roleKeys() == null ? List.of() : req.roleKeys().stream().filter(known::contains).distinct().toList();
+		if (keys.stream().anyMatch(k -> "OWNER".equalsIgnoreCase(k)) && !support.tracksTime(org, "OWNER")) {
+			throw ApiException.badRequest("Owners are not on the Time Clock schedule, so a shift cannot be limited to Owner.");
+		}
 		o.setRoleKeys(new ArrayList<>(keys));
 	}
 

@@ -42,7 +42,7 @@ public final class PersonNames {
 			return required ? label + " is required." : "";
 		}
 		if (name.length() > MAX_LENGTH) {
-			return label + " must be " + MAX_LENGTH + " characters or fewer.";
+			return label + " can be at most " + MAX_LENGTH + " characters.";
 		}
 		int first = name.codePointAt(0);
 		if (!LETTER.matcher(new String(Character.toChars(first))).find()) {

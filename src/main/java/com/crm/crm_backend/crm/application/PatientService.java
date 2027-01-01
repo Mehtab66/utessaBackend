@@ -636,14 +636,19 @@ public class PatientService {
 	private void apply(Patient p, PatientRequest r) {
 		String firstName = PersonNames.require(r.firstName(), true, "First name");
 		String lastName = PersonNames.require(r.lastName(), false, "Last name");
+		java.util.ArrayList<String> problems = new java.util.ArrayList<>();
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.phoneError(r.phone(), true, "Mobile phone", false));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.phoneError(r.altPhone(), false, "Alternate phone", false));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.emailError(r.email(), false, "Email"));
+		addProblem(problems, com.crm.crm_backend.shared.validation.ContactChecks.dateOfBirthError(r.dateOfBirth(), "Date of birth"));
+		if (!problems.isEmpty()) {
+			throw ApiException.badRequest(String.join(" ", problems));
+		}
 		p.setFirstName(firstName);
 		p.setLastName(lastName);
 		p.setFullName(CrmSupport.joinName(firstName, lastName));
 		p.setPreferredName(CrmSupport.clean(r.preferredName()));
 		p.setDateOfBirth(r.dateOfBirth());
-		if (r.dateOfBirth() != null && r.dateOfBirth().isAfter(LocalDate.now())) {
-			throw ApiException.badRequest("Date of birth cannot be in the future.");
-		}
 		p.setGender(CrmSupport.clean(r.gender()));
 		p.setPhone(CrmSupport.clean(r.phone()));
 		p.setPhoneNormalized(CrmSupport.normalizePhone(r.phone()));
@@ -727,6 +732,12 @@ public class PatientService {
 			return Enum.valueOf(type, value == null ? "" : value.trim().toUpperCase());
 		} catch (IllegalArgumentException ex) {
 			throw ApiException.badRequest("Invalid value: " + value);
+		}
+	}
+
+	private static void addProblem(java.util.List<String> problems, String message) {
+		if (message != null && !message.isEmpty()) {
+			problems.add(message);
 		}
 	}
 

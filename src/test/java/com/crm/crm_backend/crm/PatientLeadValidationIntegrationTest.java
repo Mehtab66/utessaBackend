@@ -65,4 +65,29 @@ class PatientLeadValidationIntegrationTest extends BillingIntegrationTestBase {
 				.andExpect(jsonPath("$.firstName").value("Ada"))
 				.andExpect(jsonPath("$.lastName").value("Lovelace"));
 	}
+
+	@Test
+	void createRejectsAPhoneNumberWithLetters() throws Exception {
+		mvc.perform(post("/api/v1/crm/patients").cookie(owner).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"firstName\":\"Ada\",\"lastName\":\"Lovelace\",\"phone\":\"abc12\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("Enter a valid mobile phone with 10 digits."));
+	}
+
+	@Test
+	void createShowsEmailAndDateOfBirthErrorsTogether() throws Exception {
+		mvc.perform(post("/api/v1/crm/patients").cookie(owner).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"firstName\":\"Ada\",\"lastName\":\"Lovelace\",\"phone\":\"5551234567\",\"email\":\"not-an-email\",\"dateOfBirth\":\"2031-01-01\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("Email is not valid. Date of birth cannot be in the future."));
+	}
+
+	@Test
+	void createRejectsAFirstNameLongerThan50Characters() throws Exception {
+		String longName = "A".repeat(51);
+		mvc.perform(post("/api/v1/crm/patients").cookie(owner).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"firstName\":\"" + longName + "\",\"phone\":\"5551234567\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("First name can be at most 50 characters."));
+	}
 }

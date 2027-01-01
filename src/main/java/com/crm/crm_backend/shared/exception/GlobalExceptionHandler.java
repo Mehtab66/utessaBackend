@@ -30,8 +30,8 @@ public class GlobalExceptionHandler {
 	@ExceptionHandler(MethodArgumentNotValidException.class)
 	public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex, HttpServletRequest request) {
 		String message = ex.getBindingResult().getFieldErrors().stream()
-				.map(FieldError::getDefaultMessage)
-				.collect(Collectors.joining("; "));
+				.map(GlobalExceptionHandler::friendlyFieldError)
+				.collect(Collectors.joining(" "));
 		return build(HttpStatus.BAD_REQUEST, message, request.getRequestURI());
 	}
 
@@ -57,6 +57,31 @@ public class GlobalExceptionHandler {
 	public ResponseEntity<ErrorResponse> handleGeneric(Exception ex, HttpServletRequest request) {
 		log.error("Unhandled error on {}", request.getRequestURI(), ex);
 		return build(HttpStatus.INTERNAL_SERVER_ERROR, "Unexpected server error", request.getRequestURI());
+	}
+
+	private static String friendlyFieldError(FieldError error) {
+		String message = error.getDefaultMessage();
+		if (message != null && message.startsWith("size must be between")) {
+			String label = fieldLabel(error.getField());
+			Integer max = null;
+			if (error.getArguments() != null) {
+				for (Object arg : error.getArguments()) {
+					if (arg instanceof Integer n && (max == null || n > max)) {
+						max = n;
+					}
+				}
+			}
+			return max == null ? label + " is too long." : label + " can be at most " + max + " characters.";
+		}
+		return message;
+	}
+
+	private static String fieldLabel(String field) {
+		if (field == null || field.isBlank()) {
+			return "This field";
+		}
+		String spaced = field.replaceAll("([a-z])([A-Z])", "$1 $2").replace('_', ' ');
+		return spaced.substring(0, 1).toUpperCase() + spaced.substring(1);
 	}
 
 	private ResponseEntity<ErrorResponse> build(HttpStatus status, String message, String path) {

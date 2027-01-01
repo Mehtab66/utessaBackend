@@ -284,14 +284,28 @@ public final class BillingDtos {
 	) {
 	}
 
-	/** A saved card: only what is safe to show (never the full number). */
-	public record CardResponse(String brand, String last4, Integer expMonth, Integer expYear) {
+	/** A saved card: only what is safe to show (never the full number or CVV). */
+	public record CardResponse(
+			String brand,
+			String last4,
+			Integer expMonth,
+			Integer expYear,
+			String id,
+			String name,
+			Boolean defaultCard
+	) {
 	}
 
 	public record PaymentMethodResponse(CardResponse card) {
 	}
 
+	public record PaymentMethodsResponse(java.util.List<CardResponse> cards) {
+	}
+
 	public record SetupSessionResponse(String sessionId, String url) {
+	}
+
+	public record SetupCardRequest(String replacePaymentMethodId) {
 	}
 
 	public record ConfirmCardRequest(String sessionId) {

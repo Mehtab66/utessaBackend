@@ -11,7 +11,6 @@ import com.crm.crm_backend.crm.domain.Priority;
 import com.crm.crm_backend.shared.validation.PersonName;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -32,7 +31,7 @@ public final class PatientDtos {
 			@Size(max = 30) String gender,
 			@Size(max = 50) String phone,
 			@Size(max = 50) String altPhone,
-			@Email(message = "Email is not valid.") @Size(max = 255) String email,
+			@Size(max = 255) String email,
 			@Size(max = 50) String preferredContact,
 			@Size(max = 50) String preferredLanguage,
 			@Size(max = 50) String bestTimeToCall,

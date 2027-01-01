@@ -50,15 +50,19 @@ public class SubscriptionSyncService {
 	private final PricingCatalog catalog;
 	private final StripeGateway gateway;
 	private final EntitlementService entitlements;
+	private final com.crm.crm_backend.organization.infrastructure.OrganizationRepository organizations;
 	private final TransactionTemplate tx;
 
 	public SubscriptionSyncService(OrganizationSubscriptionRepository subscriptions, SubscriptionItemRepository items,
-			PricingCatalog catalog, StripeGateway gateway, EntitlementService entitlements, PlatformTransactionManager txManager) {
+			PricingCatalog catalog, StripeGateway gateway, EntitlementService entitlements,
+			com.crm.crm_backend.organization.infrastructure.OrganizationRepository organizations,
+			PlatformTransactionManager txManager) {
 		this.subscriptions = subscriptions;
 		this.items = items;
 		this.catalog = catalog;
 		this.gateway = gateway;
 		this.entitlements = entitlements;
+		this.organizations = organizations;
 		this.tx = new TransactionTemplate(txManager);
 	}
 
@@ -196,7 +200,34 @@ public class SubscriptionSyncService {
 		syncItems(row, stripeItems);
 		projectSchedule(row, schedule);
 		subscriptions.save(row);
+		if (Set.of("active", "past_due", "trialing").contains(status)) {
+			enablePaidModules(orgId, row.getId());
+		}
 		return Outcome.APPLIED;
+	}
+
+	/** A module the practice is paying for is turned on so it can be used straight away. */
+	private void enablePaidModules(UUID orgId, UUID subscriptionRowId) {
+		com.crm.crm_backend.organization.domain.Organization org = organizations.findById(orgId).orElse(null);
+		if (org == null) {
+			return;
+		}
+		java.util.Set<String> enabled = new HashSet<>(org.getEnabledServices() == null ? Set.of() : org.getEnabledServices());
+		boolean changed = false;
+		for (SubscriptionItem item : items.findBySubscriptionIdAndStatusIn(subscriptionRowId,
+				List.of(SubscriptionItemStatus.ACTIVE, SubscriptionItemStatus.SCHEDULED_REMOVAL))) {
+			if (item.isSeat() || item.getModuleKey() == null) {
+				continue;
+			}
+			if (enabled.add(item.getModuleKey())) {
+				changed = true;
+			}
+		}
+		if (changed) {
+			org.setEnabledServices(enabled);
+			organizations.save(org);
+			log.info("Turned on paid modules for organization {}: {}", orgId, enabled);
+		}
 	}
 
 	/**

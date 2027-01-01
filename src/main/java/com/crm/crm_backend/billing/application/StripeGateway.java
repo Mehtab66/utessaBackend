@@ -111,6 +111,31 @@ public class StripeGateway {
 		return call("checkout.expire", () -> stripe.v1().checkout().sessions().expire(sessionId, options(idempotencyKey)));
 	}
 
+	// ── payment methods ────────────────────────────────────────────────
+
+	public com.stripe.model.PaymentMethod retrievePaymentMethod(String paymentMethodId) {
+		return call("payment_method.retrieve", () -> stripe.v1().paymentMethods().retrieve(paymentMethodId));
+	}
+
+	public java.util.List<com.stripe.model.PaymentMethod> listCardPaymentMethods(String customerId) {
+		com.stripe.param.PaymentMethodListParams params = com.stripe.param.PaymentMethodListParams.builder()
+				.setCustomer(customerId)
+				.setType(com.stripe.param.PaymentMethodListParams.Type.CARD)
+				.setLimit(20L)
+				.build();
+		return call("payment_method.list",
+				() -> stripe.v1().paymentMethods().list(params, RequestOptions.getDefault()).getData());
+	}
+
+	public com.stripe.model.PaymentMethod detachPaymentMethod(String paymentMethodId, String idempotencyKey) {
+		return call("payment_method.detach",
+				() -> stripe.v1().paymentMethods().detach(paymentMethodId, options(idempotencyKey)));
+	}
+
+	public com.stripe.model.SetupIntent retrieveSetupIntent(String setupIntentId) {
+		return call("setup_intent.retrieve", () -> stripe.v1().setupIntents().retrieve(setupIntentId));
+	}
+
 	// ── subscriptions ──────────────────────────────────────────────────
 
 	public Subscription retrieveSubscription(String subscriptionId) {

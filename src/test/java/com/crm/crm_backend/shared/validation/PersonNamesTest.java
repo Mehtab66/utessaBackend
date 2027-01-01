@@ -35,7 +35,7 @@ class PersonNamesTest {
 	@Test
 	void rejectsMissingRequiredNamesAndOverlongNames() {
 		assertThat(PersonNames.error("   ", true, "First name")).isEqualTo("First name is required.");
-		assertThat(PersonNames.error("A".repeat(51), true, "First name")).isEqualTo("First name must be 50 characters or fewer.");
+		assertThat(PersonNames.error("A".repeat(51), true, "First name")).isEqualTo("First name can be at most 50 characters.");
 		assertThat(PersonNames.error("A".repeat(50), true, "First name")).isEmpty();
 	}
 

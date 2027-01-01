@@ -36,16 +36,19 @@ public class BillingQueryService {
 	private final OrganizationSubscriptionRepository subscriptions;
 	private final SubscriptionItemRepository items;
 	private final com.crm.crm_backend.billing.infrastructure.SubscriptionInvoiceRepository invoices;
+	private final InvoiceSyncService invoiceSync;
 
 	public BillingQueryService(BillingAccess access, PricingCatalog catalog, StripeProperties props,
 			OrganizationSubscriptionRepository subscriptions, SubscriptionItemRepository items,
-			com.crm.crm_backend.billing.infrastructure.SubscriptionInvoiceRepository invoices) {
+			com.crm.crm_backend.billing.infrastructure.SubscriptionInvoiceRepository invoices,
+			InvoiceSyncService invoiceSync) {
 		this.access = access;
 		this.catalog = catalog;
 		this.props = props;
 		this.subscriptions = subscriptions;
 		this.items = items;
 		this.invoices = invoices;
+		this.invoiceSync = invoiceSync;
 	}
 
 	/** GET /billing/pricing — any practice member. Amounts come from Stripe, never hard-coded. */
@@ -71,9 +74,11 @@ public class BillingQueryService {
 	/** GET /billing/invoices — owner/admin; newest first. */
 	public List<com.crm.crm_backend.billing.api.dto.BillingDtos.InvoiceResponse> invoices(UserPrincipal principal, int limit) {
 		UUID orgId = access.requireBillingAdmin(principal);
+		invoiceSync.refreshFromStripe(orgId);
 		return invoices.findByOrganizationIdOrderByStripeCreatedAtDesc(orgId,
 						org.springframework.data.domain.PageRequest.of(0, Math.max(1, Math.min(limit, 100))))
 				.stream()
+				.filter(i -> i.getInvoiceStatus() == null || !"draft".equalsIgnoreCase(i.getInvoiceStatus()))
 				.map(i -> new com.crm.crm_backend.billing.api.dto.BillingDtos.InvoiceResponse(
 						i.getInvoiceNumber(), i.getInvoiceStatus(), i.getBillingReason(),
 						new Money(i.getAmountDue(), i.getCurrency()), new Money(i.getAmountPaid(), i.getCurrency()),
